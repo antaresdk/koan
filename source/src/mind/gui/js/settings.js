@@ -194,6 +194,19 @@ const settingsMgr = {
       });
     }
 
+    // Recommended vision-capable default. Surface qwen3.5:9b even when it is not
+    // yet installed, so it can be picked as the visual model (e.g. for vision_llm).
+    // It doubles as the default chat model. Install: ollama pull qwen3.5:9b
+    const RECOMMENDED_VISION_MODEL = 'qwen3.5:9b';
+    if (!seen.has(RECOMMENDED_VISION_MODEL)) {
+      seen.add(RECOMMENDED_VISION_MODEL);
+      models.push({
+        key: RECOMMENDED_VISION_MODEL,
+        label: _settingsUiFmt('models.recommended_vision_option', '👁 {model} (рекоменд., vision)', {model: RECOMMENDED_VISION_MODEL}),
+        provider: 'ollama',
+      });
+    }
+
     return models;
   },
 

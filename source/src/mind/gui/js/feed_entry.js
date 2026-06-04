@@ -179,7 +179,7 @@ function createFeedEntry(item) {
   const _llmCtx = _d.llm_context || null;
   const _kind = _llmCtx && _llmCtx.kind ? String(_llmCtx.kind) : '';
   const _model = String(_d.llm_model || '').toLowerCase();
-  const _VISION_PATTERNS = ['llava','bakllava','vision','-vl','qwen2-vl','qwen2.5-vl','qwen3-vl','gpt-4o','claude-3','claude-4','gemini','pixtral','molmo','moondream','minicpm-v','internvl','mllama'];
+  const _VISION_PATTERNS = ['llava','bakllava','vision','-vl','qwen2-vl','qwen2.5-vl','qwen3-vl','qwen3.5','gpt-4o','claude-3','claude-4','gemini','pixtral','molmo','moondream','minicpm-v','internvl','mllama'];
   const _modelIsVision = !!_model && _VISION_PATTERNS.some(p => _model.includes(p));
   const _hasLlmCtx = !!(_llmCtx && (_llmCtx.full_prompt || _llmCtx.system_prompt || _llmCtx.total));
   const _hasLlmModel = !!_d.llm_model;

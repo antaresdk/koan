@@ -1113,7 +1113,7 @@ class KoanCLI:
 
         if not self.connect():
             print("  \033[91m[!] Не удалось подключиться к сознанию\033[0m")
-            print("  Запустите Ollama: ollama serve && ollama pull qwen3.5\n")
+            print("  Запустите Ollama: ollama serve && ollama pull qwen3.5:9b  (она же vision-модель)\n")
             return
 
         print("  \033[92m[✓] Сознание активно\033[0m")

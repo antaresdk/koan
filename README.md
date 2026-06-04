@@ -73,8 +73,9 @@ python -m venv .venv
 # Linux/mac: source .venv/bin/activate
 pip install -r requirements.txt
 
-# 3. Pull a local model
-ollama pull qwen2.5:7b
+# 3. Pull a local model (qwen3.5:9b is the recommended default —
+#    it doubles as the vision model, so one pull covers chat and screen vision)
+ollama pull qwen3.5:9b
 
 # 4. Run the GUI (http://127.0.0.1:3000)
 python -m koan gui

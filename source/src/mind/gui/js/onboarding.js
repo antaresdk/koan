@@ -82,6 +82,7 @@ const onboardingMgr = {
             <option value="openai_compat" ${this.selected(model.provider, 'openai_compat')}>OpenAI-совместимый</option>
           </select></label>
         </div>
+        <p class="onboarding-wizard-hint">Рекомендуем <code>qwen3.5:9b</code> — она же служит визуальной (vision) моделью, поэтому одной модели хватает и для чата, и для распознавания экрана. Установка: <code>ollama pull qwen3.5:9b</code></p>
         <button type="button" class="onboarding-primary" onclick="onboardingMgr.saveModel()">Проверить</button>
         <details class="onboarding-details">
           <summary>Дополнительно</summary>

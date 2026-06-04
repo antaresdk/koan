@@ -34,10 +34,12 @@ pip install -r requirements.txt
 
 ## 4. Pull a local model
 
-Install Ollama, then pull a model. A small, capable default:
+Install Ollama, then pull a model. The recommended default is `qwen3.5:9b` —
+it doubles as the vision model, so a single pull covers both chat and
+screen/image understanding:
 
 ```bash
-ollama pull qwen2.5:7b
+ollama pull qwen3.5:9b
 ```
 
 You can use other models; see the model-compatibility notes in the code for

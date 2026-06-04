@@ -1037,4 +1037,4 @@ if __name__ == "__main__":
     else:
         _safe_print("✗ Сознание недоступно. Запустите Ollama:")
         _safe_print("  ollama serve")
-        _safe_print("  ollama pull qwen3.5")
+        _safe_print("  ollama pull qwen3.5:9b  # рекомендуемая модель (она же vision)")
