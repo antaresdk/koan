@@ -1,0 +1,103 @@
+# ---------------------------------------------------------------------------
+# Secrets and credentials — NEVER commit these
+# ---------------------------------------------------------------------------
+*.enc
+*credentials*
+credentials.enc
+satellite_creds.json
+*secret*
+*.pem
+*.key
+*.keystore
+*.jks
+*.p12
+.env
+.env.*
+*token*
+*.token
+
+# ---------------------------------------------------------------------------
+# Local runtime data — your private store
+# ---------------------------------------------------------------------------
+data/
+build/data/
+**/data/_*/
+_entities/
+_vectors/
+_memory/
+_journal/
+_context/
+_config/
+_pii/
+_logs/
+_tasks/
+_reviews/
+_tokens/
+koan.db
+koan.db-*
+*.sqlite
+*.sqlite3
+*.sqlite-*
+
+# ---------------------------------------------------------------------------
+# Logs, transcripts, screenshots, captures
+# ---------------------------------------------------------------------------
+*.log
+logs/
+transcripts/
+*.transcript
+screenshots/
+*.png.tmp
+ui_dump.xml
+screen_*.png
+
+# ---------------------------------------------------------------------------
+# Python
+# ---------------------------------------------------------------------------
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+.venv/
+venv/
+env/
+ENV/
+build/
+dist/
+*.egg-info/
+.eggs/
+.installed.cfg
+*.egg
+pip-log.txt
+pip-delete-this-directory.txt
+
+# ---------------------------------------------------------------------------
+# Test / tooling caches
+# ---------------------------------------------------------------------------
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+.tox/
+.nox/
+
+# ---------------------------------------------------------------------------
+# Editors / OS
+# ---------------------------------------------------------------------------
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ---------------------------------------------------------------------------
+# Local config overrides
+# ---------------------------------------------------------------------------
+local.properties
+*.local
+config.local.*
