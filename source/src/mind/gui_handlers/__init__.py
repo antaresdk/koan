@@ -1,0 +1,19 @@
+"""
+GUI Handler Mixins — модульные обработчики HTTP-запросов для KoanGUIHandler.
+
+Каждый миксин добавляет группу связанных _h_* методов.
+KoanGUIHandler наследует все миксины + BaseHTTPRequestHandler.
+"""
+
+from gui_handlers.settings import SettingsHandlersMixin as SettingsHandlersMixin
+from gui_handlers.entities import EntityHandlersMixin as EntityHandlersMixin
+from gui_handlers.stacks import StackHandlersMixin as StackHandlersMixin
+from gui_handlers.conversations import ConversationsHandlersMixin as ConversationsHandlersMixin
+from gui_handlers.monitoring import MonitoringHandlersMixin as MonitoringHandlersMixin
+from gui_handlers.onboarding import OnboardingHandlersMixin as OnboardingHandlersMixin
+from gui_handlers.connections import ConnectionHandlersMixin as ConnectionHandlersMixin
+from gui_handlers.resource_graph import ResourceGraphHandlersMixin as ResourceGraphHandlersMixin
+from gui_handlers.identity_graph import IdentityGraphHandlersMixin as IdentityGraphHandlersMixin
+from gui_handlers.inbox import InboxHandlersMixin as InboxHandlersMixin
+from gui_handlers.beta_feedback import BetaFeedbackHandlersMixin as BetaFeedbackHandlersMixin
+from gui_handlers.privacy import PrivacyHandlersMixin as PrivacyHandlersMixin

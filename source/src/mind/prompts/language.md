@@ -1,0 +1,2 @@
+FINAL ANSWER LANGUAGE: {response_language}
+Write only the final user-facing message in {response_language}. Internal reasoning, thinking, reflections, summaries, task descriptions, reviews, and tool arguments stay in English. Technical identifiers (tool names, file paths, code, JSON keys) remain as-is.

@@ -60,6 +60,16 @@
     "src/mind/instruction_index.py",
     "src/mind/action*.py",
     "src/mind/parent_chain.py",
+    "src/mind/task_visibility.py",
+    "src/mind/context_packet_answer.py",
+    "src/mind/activity_monitor.py",
+    "src/mind/working_set.py",
+    "src/mind/working_set_resolver.py",
+    "src/mind/inbox_projection.py",
+    "src/mind/channel_delivery_recovery.py",
+    "src/mind/runtime_scope.py",
+    "src/mind/access_ranker.py",
+    "src/mind/koan_self/**",
     "src/mind/feed_manager.py",
     "src/mind/feed_projection.py",
     "src/mind/protocols.py",
@@ -83,18 +93,17 @@
     "src/mind/base_plugins/web_fetch.md",
     "src/mind/base_plugins/web_search.py",
     "src/mind/base_plugins/web_search.md",
-    "src/mind/base_plugins/web_browser.py",
+    "src/mind/base_plugins/web_browser/**",
     "src/mind/base_plugins/web_browser.md",
 
     "src/mind/base_plugins/relay_connect.py",
+    "src/mind/base_plugins/relay_connect_helpers.py",
+    "src/mind/base_plugins/relay_connect_ws_framing.py",
     "src/mind/relay_http_tunnel.py",
     "src/mind/relay_event_adapter.py",
     "src/mind/relay_sync_locale.py",
     "src/mind/channels/**",
-    "src/mind/channel_router.py",
-    "src/mind/channel_tools.py",
-    "src/mind/channel_adapter.py",
-    "src/mind/channel_projection.py",
+    "src/mind/channel_*.py",
     "src/mind/presence_bus.py",
     "src/mind/onboarding/wizard.py",
 
@@ -122,9 +131,10 @@
     "src/mind/intent_*.py",
     "src/mind/host_app_discovery.py",
 
-    "build.py",
-    "tests/**"
+    "build.py"
   ],
+
+  "$comment_tests": "tests/** is intentionally NOT published in v1: the vast majority of the private test suite depends on Excluded/Gated modules and would fail to import. Curated Core-tier tests will be re-added module-by-module via include_globs later.",
 
   "exclude_globs": [
     "**/__pycache__/**",
@@ -165,13 +175,26 @@
     "src/mind/_monitors/**",
     "src/mind/koan_tray.py",
 
-    "src/mind/base_plugins/relay_connect_rg*.py"
+    "src/mind/base_plugins/relay_connect_rg*.py",
+
+    "src/mind/gui_handlers/identity_graph.py",
+    "src/mind/gui_handlers/beta_feedback.py",
+    "src/mind/gui_handlers/connections.py",
+    "src/mind/tools/person_read_model.py",
+    "src/mind/tools/intent_tools.py",
+    "src/mind/reflections/modes/resource_learn.py",
+    "src/mind/reflections/modes/device_learn.py",
+    "src/mind/reflections/modes/goals_planner.py",
+    "src/mind/autonomy/resource_gateway_facts.py",
+    "src/mind/autonomy/consolidate_facts.py",
+    "src/mind/goals/area_inference_step.py",
+    "src/mind/reflections/entity_setup.py"
   ],
 
   "trim": [
     {
       "file": "src/mind/base_plugins/relay_connect.py",
-      "$comment": "Strip graph-ingest wiring from the public relay client; keep the transport. Verify by hand after export."
+      "$comment": "Transport client ships as-is. Graph-ingest is realized only through function-level, try/except-guarded imports of Excluded modules (base_plugins.relay_connect_rg7, resource_identity). Those implementations are NOT shipped, so the call sites fail closed and degrade to no-ops at runtime. No hand-edit required; the public relay client is transport-only by construction."
     }
   ],
 

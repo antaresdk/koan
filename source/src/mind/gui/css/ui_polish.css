@@ -1,0 +1,331 @@
+/* Shared polish pass: keep dense Koan surfaces readable at narrow widths. */
+
+.main,
+.chat-area,
+.messages,
+.feed-entry,
+.feed-main,
+.feed-body,
+.feed-body-text,
+.feed-body-collapsible,
+.mgr-list,
+.mgr-row,
+.mgr-title,
+.tab-pane,
+.sidebar-scroll {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.messages {
+  overflow-x: hidden;
+  padding: 12px clamp(10px, 1.6vw, 18px);
+}
+
+.sidebar {
+  width: clamp(300px, 32vw, 360px);
+  min-width: clamp(300px, 32vw, 360px);
+}
+
+.sidebar-tabs {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(24px, 1fr));
+  gap: 3px;
+  padding: 6px;
+  overflow: hidden;
+}
+
+.sidebar-tabs button {
+  width: 100%;
+  min-width: 0;
+  height: 30px;
+  padding: 0;
+  overflow: hidden;
+}
+
+.sidebar-tabs button svg,
+.sidebar-tabs button > span {
+  flex: 0 0 auto;
+  max-width: 18px;
+  max-height: 18px;
+  overflow: hidden;
+  font-size: 14px;
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.sidebar-tabs .tab-badge {
+  top: 0;
+  right: 0;
+}
+
+.sidebar-scroll {
+  overflow-x: hidden;
+}
+
+.mgr-toolbar {
+  min-height: 40px;
+  gap: 6px;
+  padding: 8px 10px;
+}
+
+.toolbar-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mgr-row {
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 10px;
+}
+
+.mgr-title {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+}
+
+.mgr-title > div:first-child,
+.item-title,
+.stack-title,
+.cat-name,
+.proj-name,
+.channel-view-title,
+.feed-title,
+.feed-title-text,
+.feed-title-full {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: normal;
+}
+
+.mgr-meta {
+  align-self: flex-start;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  max-width: 42%;
+  min-width: 68px;
+}
+
+.mgr-date {
+  white-space: nowrap;
+}
+
+.connection-details,
+.kernel-packet,
+.ctx-full-prompt,
+.llm-prompt-text,
+.action-args,
+.action-result,
+.ctx-val {
+  max-width: 100%;
+  overflow-x: hidden;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.connection-details {
+  font-family: var(--font);
+  color: var(--text-dim);
+  line-height: 1.45;
+}
+
+.feed-entry {
+  width: 100%;
+  overflow: hidden;
+}
+
+.feed-body-collapsible,
+.feed-body-text,
+.feed-body {
+  overflow-wrap: anywhere;
+  word-break: normal;
+}
+
+.feed-body pre,
+.feed-body-text pre {
+  max-width: 100%;
+  overflow-x: hidden;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  padding-top: 28px;
+}
+
+.feed-body pre code,
+.feed-body-text pre code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.feed-body-text code {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.lang-label,
+.copy-btn {
+  top: 5px;
+}
+
+.feed-time {
+  margin-left: 0;
+}
+
+.feed-meta {
+  gap: 4px 6px;
+}
+
+.feed-summary-short {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.feed-llm-context,
+.feed-context-stats,
+.feed-line-rag,
+.item-meta {
+  min-width: 0;
+}
+
+.context-chip,
+.origin-chip,
+.feed-driver-badge,
+.feed-contour-badge,
+.feed-type-badge,
+.feed-source-badge,
+.rag-badge,
+.semantic-tag,
+.feed-tag,
+.mgr-badge {
+  max-width: 100%;
+}
+
+.connection-auth,
+.connection-auth.email-auth {
+  grid-template-columns: 1fr;
+}
+
+.connection-auth .btn,
+.connection-auth.email-auth .btn {
+  width: 100%;
+}
+
+.resource-graph-summary,
+.resource-graph-row {
+  background: linear-gradient(90deg, var(--surface) 0%, rgba(99, 102, 241, 0.04) 100%);
+}
+
+.resource-graph-row + .resource-graph-row,
+.resource-graph-summary + .resource-graph-row {
+  border-top: 1px solid var(--border);
+}
+
+.graph-title > div:first-child {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.graph-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 2px;
+}
+
+.graph-metrics-secondary {
+  margin-top: 4px;
+}
+
+.graph-metric {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+  align-items: baseline;
+  gap: 4px;
+  padding: 2px 6px;
+  border-radius: var(--radius-xs);
+  background: var(--surface-bright);
+  color: var(--text-faint);
+  font-size: 10.5px;
+  line-height: 1.35;
+}
+
+.graph-metric b {
+  min-width: 0;
+  color: var(--text-dim);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.input-area {
+  padding-inline: clamp(10px, 1.6vw, 18px);
+}
+
+.input-wrap {
+  max-width: 100%;
+}
+
+#input {
+  min-width: 0;
+}
+
+@media (min-width: 1200px) {
+  .messages {
+    padding-inline: 22px;
+  }
+}
+
+@media (max-width: 900px) {
+  .sidebar {
+    width: min(86vw, 340px);
+    min-width: min(86vw, 340px);
+  }
+
+  .sidebar:not(.collapsed) {
+    --sidebar-w: min(86vw, 340px);
+    width: var(--sidebar-w);
+    min-width: var(--sidebar-w);
+  }
+
+  .feed-entry {
+    padding: 10px 10px 10px 14px;
+  }
+}
+
+@media (max-width: 768px) {
+  .sidebar,
+  .sidebar.collapsed {
+    width: min(88vw, 340px);
+    min-width: min(88vw, 340px);
+  }
+
+  .sidebar-tabs {
+    grid-template-columns: repeat(6, minmax(34px, 1fr));
+    overflow-y: auto;
+    max-height: 92px;
+  }
+
+  .sidebar-tabs button {
+    min-height: 38px;
+  }
+
+  .mgr-meta {
+    max-width: 100%;
+    justify-content: flex-start;
+  }
+
+  .mgr-row {
+    flex-wrap: wrap;
+  }
+}

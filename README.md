@@ -133,6 +133,12 @@ subsystems are experimental and may change or be incomplete. Expect rough edges
 and breaking changes; pin a tag if you need stability. See
 [CHANGELOG.md](CHANGELOG.md).
 
+This repo is a **source-available reference projection** of a larger private
+codebase: it imports cleanly and is faithful to read, but Excluded-tier
+subsystems are replaced with no-op stubs rather than shipped. See
+[docs/TIERS.md](docs/TIERS.md#how-excluded-code-is-handled-in-this-projection)
+for exactly how that works.
+
 ## Contributing
 
 Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) and our

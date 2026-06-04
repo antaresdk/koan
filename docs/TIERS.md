@@ -78,6 +78,32 @@ that depend on them; they cannot be merged into the public repo.
 
 ---
 
+## How Excluded code is handled in this projection
+
+This repository is a **source-available reference projection**. It is generated
+from the private tree by a whitelist exporter, with a fail-closed secret scan, so
+that the public source imports cleanly and can be read and reasoned about as a
+coherent whole.
+
+To keep the tree import-clean without shipping Excluded-tier logic, the exporter
+fills Excluded dependency slots with **generated no-op stub modules**. A stub
+exposes the same import surface (class and function names) but does nothing — it
+constructs without arguments and returns inert values. Concretely:
+
+- Excluded subsystems referenced at **module level** (e.g. identity/PII graph,
+  resource connectors, route memory, credentials store, feedback pipelines) are
+  replaced by no-op stubs so the modules that reference them import successfully.
+- Excluded subsystems referenced only at **function level** inside `try/except`
+  blocks (e.g. the relay client's graph-ingest path) are simply **not shipped**.
+  Those call sites fail closed and degrade to no-ops at runtime.
+
+Practical consequence: the public tree **imports cleanly** and is faithful as a
+reference, but it is **not a drop-in, fully-featured runtime** for the Excluded
+subsystems — those integrations are inert by construction. The Core tier is
+designed to run locally on its own; Excluded behaviour is absent, not emulated.
+
+---
+
 ## How tiers map to defaults
 
 - If you just run Koan, you get **Core** — local and self-contained.

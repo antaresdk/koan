@@ -1,0 +1,92 @@
+.workspace-host {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+}
+
+.workspace-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 6px 8px 0;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-elevated, var(--bg));
+  flex-shrink: 0;
+}
+
+.workspace-tab {
+  border: none;
+  background: transparent;
+  color: var(--text-faint);
+  font-size: 12px;
+  padding: 8px 12px;
+  border-radius: 8px 8px 0 0;
+  cursor: pointer;
+  min-height: 44px;
+}
+
+.workspace-tab.active {
+  color: var(--text);
+  background: var(--bg);
+  box-shadow: inset 0 2px 0 var(--accent);
+}
+
+.workspace-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  position: relative;
+}
+
+.workspace-panel {
+  display: none;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+
+.workspace-panel.active {
+  display: flex;
+}
+
+#workspacePanelChat .messages {
+  flex: 1;
+  min-height: 0;
+}
+
+.workspace-channels-placeholder {
+  padding: 24px 16px;
+  color: var(--text-faint);
+  font-size: 13px;
+  text-align: center;
+  flex-shrink: 0;
+}
+
+#workspacePanelChat .workspace-channels-placeholder:not([hidden]) + #chatOverlayControls,
+#workspacePanelChat .workspace-channels-placeholder:not([hidden]) + #chatOverlayControls + .messages {
+  display: none;
+}
+
+.workspace-resource-graph {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.workspace-resource-graph .resource-graph-shell {
+  height: 100%;
+}
+
+.workspace-shortcut-note {
+  padding: 16px;
+  color: var(--text-faint);
+  font-size: 13px;
+}
+
+@media (max-width: 768px) {
+  .workspace-tabs {
+    overflow-x: auto;
+    flex-wrap: nowrap;
+  }
+}

@@ -1,0 +1,113 @@
+﻿/* ═══════════════════════════════════════════════════
+   Koan Design System — Variables, Reset, Base
+   ═══════════════════════════════════════════════════ */
+
+:root {
+  --bg:             #09090b;
+  --bg-secondary:   #0c0d11;
+  --surface:        #111318;
+  --surface-bright: #181b22;
+  --surface-hover:  #1c2029;
+  --surface-active: #22262f;
+
+  --border:         rgba(255, 255, 255, 0.06);
+  --border-light:   rgba(255, 255, 255, 0.09);
+  --border-focus:   rgba(99, 102, 241, 0.5);
+  --border-accent:  rgba(99, 102, 241, 0.25);
+
+  --text:           #e0e2ec;
+  --text-dim:       #7c819a;
+  --text-faint:     #464b5e;
+
+  --accent:         #6366f1;
+  --accent-hover:   #818cf8;
+  --accent-soft:    rgba(99, 102, 241, 0.10);
+  --accent-glow:    rgba(99, 102, 241, 0.20);
+
+  --blue:    #3b82f6;   --blue-soft:    rgba(59, 130, 246, 0.10);
+  --green:   #22c55e;   --green-soft:   rgba(34, 197, 94, 0.10);
+  --red:     #ef4444;   --red-soft:     rgba(239, 68, 68, 0.10);
+  --yellow:  #eab308;   --yellow-soft:  rgba(234, 179, 8, 0.10);
+  --purple:  #a78bfa;   --purple-soft:  rgba(167, 139, 250, 0.10);
+  --cyan:    #22d3ee;   --cyan-soft:    rgba(34, 211, 238, 0.10);
+  --orange:  #fb923c;   --orange-soft:  rgba(251, 146, 60, 0.10);
+  --pink:    #f472b6;   --pink-soft:    rgba(244, 114, 182, 0.10);
+
+  --surface-dim:   rgba(255, 255, 255, 0.03);
+  --koan-gradient:   linear-gradient(135deg, #6366f1 0%, #a78bfa 50%, #ec4899 100%);
+
+  --radius:     10px;
+  --radius-sm:   6px;
+  --radius-xs:   4px;
+  --radius-lg:  14px;
+
+  --shadow-sm:   0 1px 2px rgba(0,0,0,0.3);
+  --shadow:      0 2px 8px rgba(0,0,0,0.25);
+  --shadow-lg:   0 8px 32px rgba(0,0,0,0.4);
+  --shadow-glow: 0 0 20px rgba(99,102,241,0.1);
+
+  --space-1:     4px;
+  --space-2:     8px;
+  --space-3:     12px;
+  --space-4:     16px;
+
+  --speed:       150ms;
+  --ease:        cubic-bezier(0.4, 0, 0.2, 1);
+
+  --header-h:    44px;
+  --sidebar-w:   300px;
+
+  --font: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Inter', sans-serif;
+  --mono: 'SF Mono', 'Cascadia Code', 'JetBrains Mono', 'Consolas', monospace;
+}
+
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+html { font-size: 13px; height: 100%; }
+body {
+  font-family: var(--font);
+  background: var(--bg);
+  color: var(--text);
+  line-height: 1.5;
+  overflow: hidden;
+  height: 100%;
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+  -webkit-font-smoothing: antialiased;
+}
+::-webkit-scrollbar { width: 4px; height: 4px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.07); border-radius: 4px; }
+::-webkit-scrollbar-thumb:hover { background: rgba(255,255,255,0.13); }
+::selection { background: rgba(99,102,241,0.3); color: #fff; }
+
+a { color: var(--accent-hover); text-decoration: none; }
+a:hover { text-decoration: underline; }
+button { cursor: pointer; border: none; background: none; font-family: inherit; color: inherit; }
+input, textarea, select {
+  font-family: inherit;
+  font-size: inherit;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-sm);
+  padding: 6px 10px;
+  outline: none;
+  transition: border-color var(--speed) var(--ease);
+}
+input:focus, textarea:focus, select:focus {
+  border-color: var(--border-focus);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+select {
+  -webkit-appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath d='M3 5l3 3 3-3' fill='none' stroke='%237c819a' stroke-width='1.5'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 8px center;
+  padding-right: 26px;
+}
+
+@keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.5; } }
+@keyframes spin { to { transform: rotate(360deg); } }
+@keyframes fadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes slideIn { from { opacity: 0; transform: translateX(8px); } to { opacity: 1; transform: translateX(0); } }

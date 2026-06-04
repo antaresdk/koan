@@ -162,6 +162,33 @@ if ($DryRun) {
     Write-Host ("Wrote {0} file(s)." -f $written) -ForegroundColor Green
 }
 
+# --- Inject projection stubs ---------------------------------------------
+# Stub modules stand in for Excluded-tier dependencies that Core files import,
+# so the public package imports cleanly. They live under tools/export/stubs/src
+# and always overwrite (they fill/replace excluded module slots). Paths are
+# kept relative to the stubs root so the 'src/...' prefix is preserved.
+$stubRoot = Join-Path $PSScriptRoot 'stubs'
+$stubSrc  = Join-Path $stubRoot 'src'
+if (Test-Path $stubSrc) {
+    $stubFiles = Get-ChildItem -Path $stubSrc -Recurse -File
+    $stubCount = 0
+    foreach ($sf in $stubFiles) {
+        $rel = ($sf.FullName.Substring($stubRoot.Length)).TrimStart('\', '/')
+        if ($DryRun) {
+            Write-Host "  would stub  $($rel -replace '\\','/')" -ForegroundColor DarkCyan
+            continue
+        }
+        $destPath = Join-Path $destBase $rel
+        $destDir  = Split-Path $destPath -Parent
+        if (-not (Test-Path $destDir)) { New-Item -ItemType Directory -Path $destDir -Force | Out-Null }
+        Copy-Item -LiteralPath $sf.FullName -Destination $destPath -Force
+        $stubCount++
+    }
+    if (-not $DryRun) {
+        Write-Host ("Injected {0} stub file(s)." -f $stubCount) -ForegroundColor Green
+    }
+}
+
 # --- Trim reminders -------------------------------------------------------
 if ($manifest.trim) {
     Write-Host "" 

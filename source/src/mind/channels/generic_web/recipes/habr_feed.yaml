@@ -1,0 +1,53 @@
+id: habr_feed
+title: Хабр — главная лента
+channel_type: habr_feed
+base_url: https://habr.com
+icon: 📰
+version: "1"
+description: |
+  Публичная лента новых статей на habr.com (страница /ru/feed/).
+  Авторизация не требуется; рецепт подходит для пассивного мониторинга
+  русскоязычного потока IT-публикаций. Каждый элемент возвращается как
+  заголовок, URL, автор, хаб и краткое превью.
+
+# Хабр открыт без логина — auth_flow пуст
+auth_flow: []
+
+# fetch_flow: переходим на ленту и собираем до 30 последних публикаций
+fetch_flow:
+  - type: goto
+    url: https://habr.com/ru/feed/
+
+  - type: wait_for
+    selector: article.tm-articles-list__item
+    timeout_ms: 15000
+
+  - type: extract_all
+    selector: article.tm-articles-list__item
+    max_items: 30
+    output_key: posts
+    items:
+      title:
+        selector: a.tm-title__link
+        attr: text
+      url:
+        selector: a.tm-title__link
+        attr: href
+      author:
+        selector: a.tm-user-info__username
+        attr: text
+      hub:
+        selector: a.tm-publication-hub__link
+        attr: text
+      preview:
+        selector: div.article-formatted-body
+        attr: text
+      published_at:
+        selector: time
+        attr: datetime
+
+# Без авторизации возможности писать/комментировать на Хабре нет → execute_flow пуст
+execute_flow: []
+
+# Суб-каналы: хабы (при необходимости можно расширить)
+list_channels_flow: []
