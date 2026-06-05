@@ -11,6 +11,9 @@ some files are trimmed (e.g. graph-ingest wiring is removed from the relay
 client). This keeps internal-only subsystems and any sensitive material out of
 the public release while letting us develop in one place.
 
+Only `source/` is published from the private tree. Do not copy sibling-repo
+marketing assets into this repository root.
+
 ## Files
 
 - **`projection.manifest.json`** — the whitelist. Defines:
