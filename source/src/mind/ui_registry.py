@@ -1383,7 +1383,7 @@ _UI_MANIFEST_TEMPLATE = {
                 "pair_instruction": "Введите этот код на устройстве-сателлите",
                 "setup_modal_title": "Настройка Relay",
                 "relay_url_label": "Relay URL",
-                "relay_url_value": "https://relay.example.com:8443",
+                "relay_url_value": "",
                 "relay_url_placeholder": "https://relay.example.com",
                 "email_label": "Email",
                 "email_placeholder": "user@example.com",

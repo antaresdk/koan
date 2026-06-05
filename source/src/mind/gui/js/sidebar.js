@@ -929,7 +929,7 @@ const satMgr = {
         <button class="btn ${initialMode === 'register' ? 'primary' : ''}" type="button" data-relay-mode="register">${_sidebarUiText('satellites.register_button', 'Регистрация')}</button>
       </div>
       <label>${_sidebarUiText('satellites.relay_url_label', 'Relay URL')}</label>
-      <input id="_relayUrl" type="text" value="${esc(_sidebarUiText('satellites.relay_url_value', 'https://relay.example.com:8443'))}" placeholder="${esc(_sidebarUiText('satellites.relay_url_placeholder', 'https://relay.example.com'))}">
+      <input id="_relayUrl" type="text" value="${esc(_sidebarUiText('satellites.relay_url_value', ''))}" placeholder="${esc(_sidebarUiText('satellites.relay_url_placeholder', 'https://relay.example.com'))}">
       <div id="_relayRegisterFields" style="display:${initialMode === 'register' ? 'block' : 'none'}">
         <label>${_sidebarUiText('satellites.display_name_label', 'Имя владельца')}</label>
         <input id="_relayDisplayName" type="text" placeholder="${esc(_sidebarUiText('satellites.display_name_placeholder', 'Ваше имя'))}">

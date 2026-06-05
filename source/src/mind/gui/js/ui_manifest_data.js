@@ -1225,7 +1225,7 @@ window.__koanUiManifestData = {
           "relay_status": "Relay {status}",
           "relay_url_label": "Relay URL",
           "relay_url_placeholder": "https://relay.example.com",
-          "relay_url_value": "https://relay.example.com:8443",
+          "relay_url_value": "",
           "satellites_section": "Сателлиты",
           "setup_button": "Настроить",
           "setup_connect_button": "Подключить",

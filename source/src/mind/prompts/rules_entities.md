@@ -28,7 +28,7 @@ When saving credentials with credential_save:
 
 - service MUST be the actual DOMAIN, not a brand alias.
 - For email: extract domain from address. `user@mail.ru` → service="mail.ru", `user@gmail.com` → service="gmail.com"
-- For websites: use the domain. `https://example.com` → service="example.com"
+- For websites: use the domain. `https://habr.com` → service="habr.com"
 - NEVER use generic names: "gmail", "email", "yandex" — ALWAYS use full domain with TLD.
 - Each service = unique domain. mail.ru and gmail.com are DIFFERENT services, NEVER mix them.
 - When adding an email resource: credential_save FIRST, then resources_add with data.credential_service matching the domain.

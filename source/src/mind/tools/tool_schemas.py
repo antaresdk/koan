@@ -950,7 +950,7 @@ _register("credential_save", "Сохранить credential (логин/паро
         (
             "Домен сервиса. Для email: ОБЯЗАТЕЛЬНО использовать домен из адреса "
             "(user@mail.ru → service='mail.ru', user@gmail.com → "
-            "service='gmail.com'). Для сайтов: домен (например 'example.com'). "
+            "service='gmail.com'). Для сайтов: домен (например 'habr.com'). "
             "НЕ использовать общие имена вроде 'gmail', 'почта'."
         ),
         required=True,

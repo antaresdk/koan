@@ -1,25 +1,48 @@
 <div align="center">
 
+<img src="assets/koan-icon.svg" width="96" height="96" alt="Koan logo" />
+
 # Koan
 
 **Local-first autonomous AI assistant you can actually inspect.**
 
-Koan runs on your machine, thinks out loud, stores everything in formats you can
-open and read, and only reaches the network when you explicitly turn it on.
+<p>
+  <em>Runs on your machine · reasoning you can watch · data you can open · network only when you say so</em>
+</p>
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Status](https://img.shields.io/badge/status-public%20beta-orange.svg)](#project-status)
 [![Edition](https://img.shields.io/badge/edition-local--first-green.svg)](docs/DATA.md)
+[![Website](https://img.shields.io/badge/site-koan--assistant.com-6366f1.svg)](https://koan-assistant.com)
 
-[Quick start](#quick-start) ·
-[How your data is stored](docs/DATA.md) ·
-[Architecture](docs/ARCHITECTURE.md) ·
-[Security](SECURITY.md) ·
-[Contributing](CONTRIBUTING.md) ·
-[koan-assistant.com](https://koan-assistant.com) ·
-[Apply for beta](https://koan-assistant.com/beta)
+<p>
+  <a href="#quick-start"><strong>Quick start</strong></a> ·
+  <a href="docs/DATA.md">How your data is stored</a> ·
+  <a href="docs/ARCHITECTURE.md">Architecture</a> ·
+  <a href="SECURITY.md">Security</a> ·
+  <a href="CONTRIBUTING.md">Contributing</a> ·
+  <a href="https://koan-assistant.com">koan-assistant.com</a> ·
+  <a href="https://koan-assistant.com/beta">Apply for beta</a>
+</p>
 
 </div>
+
+<table align="center">
+  <tr>
+    <td align="center" width="33%">
+      <strong>Local-first</strong><br/>
+      <sub>SQLite + JSON on your disk</sub>
+    </td>
+    <td align="center" width="33%">
+      <strong>Inspectable</strong><br/>
+      <sub>Streamed reasoning in the GUI</sub>
+    </td>
+    <td align="center" width="33%">
+      <strong>Your rules</strong><br/>
+      <sub>Approve before send · opt-in relay</sub>
+    </td>
+  </tr>
+</table>
 
 ---
 

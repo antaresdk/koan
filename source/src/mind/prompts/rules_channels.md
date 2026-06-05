@@ -6,8 +6,8 @@ Channels are concrete places inside resources where the user reads or writes.
 
 Koan now uses a two-level messenger model:
 
-- `channel` — root connection / account / transport (`telegram:primary`, `email:user@mail.ru`, `generic_web:example_site`)
-- `subchannel` — concrete place inside the root channel (`telegram:primary:pakistan`, `email:user@mail.ru:INBOX`, `generic_web:example_site:main_chat`)
+- `channel` — root connection / account / transport (`telegram:primary`, `email:user@mail.ru`, `generic_web:hackernews_front`)
+- `subchannel` — concrete place inside the root channel (`telegram:primary:dev-team`, `email:user@mail.ru:INBOX`, `generic_web:hackernews_front:front_page`)
 
 The UI shows root channels first. Clicking a root channel opens the nested subchannels.
 Messages and dynamic action menus belong to the `subchannel` level.
@@ -67,13 +67,15 @@ Use `subchannel_watch` when the trigger must be precise and mechanical, for exam
 
 ## Recommended Intervals
 
-| Resource type | Interval |
-| --- | --- |
-| Messengers (Telegram, MAX) | 5 min |
-| Email (Gmail, Mail.ru) | 15 min |
-| Social (VK, forums) | 30 min |
-| News (Habr, RSS) | 60 min |
-| Generic web chat / forum | 10-30 min |
+
+| Resource type              | Interval  |
+| -------------------------- | --------- |
+| Messengers (Telegram, MAX) | 5 min     |
+| Email (Gmail, Mail.ru)     | 15 min    |
+| Social (VK, forums)        | 30 min    |
+| News (Habr, RSS)           | 60 min    |
+| Generic web chat / forum   | 10-30 min |
+
 
 ## Channel Discovery
 
@@ -91,19 +93,19 @@ When the user asks to "add a Telegram group X" / "show last messages from group 
 
 1. `telegram_monitor action=status` — check `connected`.
 2. If not connected → `telegram_monitor action=connect` (no args).
-   - The plugin pulls `api_id`/`api_hash` from `credential_get service=telegram` (`extra` field).
-   - If the result has `missing: ["api_id", ...]` — ask the user once to save them via
-     `credential_save service=telegram username=<phone> extra='{"api_id":"...","api_hash":"..."}'`,
-   pointing them to <https://my.telegram.org/apps>. Then retry connect.
-   - If `needs_code: true` — ask the user for the SMS code, then `telegram_monitor action=verify code=<...>`.
+  - The plugin pulls `api_id`/`api_hash` from `credential_get service=telegram` (`extra` field).
+  - If the result has `missing: ["api_id", ...]` — ask the user once to save them via
+  `credential_save service=telegram username=<phone> extra='{"api_id":"...","api_hash":"..."}'`,
+   pointing them to [https://my.telegram.org/apps](https://my.telegram.org/apps). Then retry connect.
+  - If `needs_code: true` — ask the user for the SMS code, then `telegram_monitor action=verify code=<...>`.
 3. `telegram_monitor action=chats limit=200` — list dialogs, filter by name (case-insensitive
-   match against `pakistan|example_site|пакистан`). Pick the right `username` (preferred) or `id`.
+  match against the group name the user asked for, e.g. `dev-team|dev team`). Pick the right `username` (preferred) or `id`.
 4. `telegram_monitor action=read chat=@<username> limit=20` — fetch latest messages and
-   chat metadata (`chat_info`: title, members_count, description). Show this to the user.
+  chat metadata (`chat_info`: title, members_count, description). Show this to the user.
 5. `channel_manage action=add_subchannel parent_channel_key=telegram:primary
-   subchannel_key=telegram:primary:<slug> title="<Title>" chat_ref=@<username> kind=channel`.
+  subchannel_key=telegram:primary: title="" chat_ref=@ kind=channel`.
 6. `channel_manage action=refresh channel_key=telegram:primary include_filter=<slug>` —
-   syncs the new subchannel into the messages store.
+  syncs the new subchannel into the messages store.
 7. (Optional) Suggest a `subchannel_watch_add` if the user mentioned keywords/people to watch.
 
 Do NOT use raw `telegram_monitor` for ongoing reads after step 5 — use the channel UI
@@ -120,11 +122,11 @@ Examples:
 - `channel_manage action=refresh channel_key=email:user@mail.ru include_filter=INBOX`
 - `channel_manage action=add_telegram_monitor title="Telegram"`
 - `channel_manage action=add_max_monitor title="MAX"`
-- `channel_manage action=add_subchannel parent_channel_key=telegram:primary subchannel_key=telegram:primary:pakistan title="Pakistan" chat_ref=pakistan kind=channel`
-- `channel_manage action=refresh channel_key=telegram:primary include_filter=pakistan`
-- `channel_manage action=add_generic_web_recipe recipe_path=source/src/mind/channels/generic_web/recipes/example_site.yaml channel_key=generic_web:example_site title="example_site-cs.ru"`
-- `channel_manage action=refresh channel_key=generic_web:example_site include_filter=chat`
-- `subchannel_watch_add title="Kraken mentions" data={"channel_key":"generic_web:example_site:main_chat","user_pattern":"alice","keyword_pattern":"кракен","enabled":true}`
+- `channel_manage action=add_subchannel parent_channel_key=telegram:primary subchannel_key=telegram:primary:dev-team title="Dev Team" chat_ref=devteam kind=channel`
+- `channel_manage action=refresh channel_key=telegram:primary include_filter=dev-team`
+- `channel_manage action=add_generic_web_recipe recipe_path=source/src/mind/channels/generic_web/recipes/hackernews_front.yaml channel_key=generic_web:hackernews_front title="Hacker News"`
+- `channel_manage action=refresh channel_key=generic_web:hackernews_front include_filter=front_page`
+- `subchannel_watch_add title="Keyword mentions" data={"channel_key":"generic_web:hackernews_front:front_page","user_pattern":"alice","keyword_pattern":"release","enabled":true}`
 
 ## Rules
 
@@ -144,17 +146,19 @@ When `use_unified_channel` is ON, all feed events are automatically projected to
 
 Event kinds:
 
-| kind | feed_type |
-| --- | --- |
-| `reflection` | reflection, reflection_live |
-| `task_event` | task_started, task_done, task_failed, task_created, ... |
-| `digest` | digest_done, digest_live |
-| `learn` | learn_started, learn_done |
-| `review` | review_*, self_review_* |
-| `resource` | resource_* |
-| `screenshot` | any event with `data.screenshots` |
-| `system_event` | anything else |
-| *(skipped)* | koan_response, user_message — handled by streaming |
+
+| kind           | feed_type                                               |
+| -------------- | ------------------------------------------------------- |
+| `reflection`   | reflection, reflection_live                             |
+| `task_event`   | task_started, task_done, task_failed, task_created, ... |
+| `digest`       | digest_done, digest_live                                |
+| `learn`        | learn_started, learn_done                               |
+| `review`       | review_*, self_review_*                                 |
+| `resource`     | resource_*                                              |
+| `screenshot`   | any event with `data.screenshots`                       |
+| `system_event` | anything else                                           |
+| *(skipped)*    | koan_response, user_message — handled by streaming      |
+
 
 `koan:self` events are broadcast to every connected Satellite device (not web) over the WS envelope `type="channel.message"` (`broadcast_channel_message` in `relay_connect`).
 Satellite routes them via `MessageHandler` -> `ChannelRepository.handleIncoming()` -> `ChannelStore` Room DB and displays them in `ChannelChatScreen`.

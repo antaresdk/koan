@@ -75,7 +75,7 @@ TOOL_ARGS = {
     "text": "Для action=send: текст сообщения",
     "command": "Для action=command: команда для satellite (screenshot, status, shell и др.)",
     "args": "Для action=command: аргументы команды в формате JSON",
-    "relay_url": "Только для setup: URL Relay-сервера (https://relay.example.com:8443)",
+    "relay_url": "Только для setup: URL Relay-сервера (например https://relay.example.com)",
     "auth_mode": "Только для setup: login | register | auto (default auto for backward compatibility)",
     "email": "Только для setup: Email для регистрации/логина",
     "password": "Только для setup: пароль",
@@ -373,7 +373,7 @@ def _do_setup(koan, kwargs):
         return {"success": False, "error": "auth_mode должен быть login, register или auto"}
 
     if not relay_url:
-        return {"success": False, "error": "Укажи relay_url (например https://relay.example.com:8443)"}
+        return {"success": False, "error": "Укажи relay_url (например https://relay.example.com)"}
     if not email or not password:
         return {"success": False, "error": "Укажи email и password для регистрации/входа на Relay"}
     if auth_mode == "register" and not display_name:

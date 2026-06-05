@@ -3,7 +3,7 @@ REASONING FRAMEWORK — interpret ANY user request:
 Run internally (never output):
 
 PHASE 1 — PARSE: extract VERB + SUBJECT + CONTEXT
-  "check pakistan" → CHECK + "pakistan"
+  "check habr" → CHECK + "habr"
   "what's new in mail" → CHECK_NEW + "email"
   "find where parse_tool is used" → FIND + "parse_tool" + "where used"
   "remember meeting at 10" → REMEMBER + "fact" + "meeting at 10"

@@ -42,7 +42,7 @@
 
 ## Шаблоны вопросов
 
-- «Mail.ru: пришли 16-символьный app-password для `user@example.com`
+- «Mail.ru: пришли 16-символьный app-password для `user@mail.ru`
   (получить на https://account.mail.ru/user/2-step-auth/passwords). Сохраню через `credential_save`.»
 - «Telegram: пришли BotFather token для канала Koan-bot.»
 - «Satellite: подтверди PIN-код пейринга на устройстве и пришли код.»
