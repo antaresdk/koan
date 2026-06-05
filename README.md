@@ -15,7 +15,9 @@ open and read, and only reaches the network when you explicitly turn it on.
 [How your data is stored](docs/DATA.md) ·
 [Architecture](docs/ARCHITECTURE.md) ·
 [Security](SECURITY.md) ·
-[Contributing](CONTRIBUTING.md)
+[Contributing](CONTRIBUTING.md) ·
+[koan-assistant.com](https://koan-assistant.com) ·
+[Apply for beta](https://koan-assistant.com/beta)
 
 </div>
 

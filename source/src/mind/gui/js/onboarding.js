@@ -370,7 +370,7 @@ const onboardingMgr = {
   tryFirstWorkflow() {
     const input = document.getElementById('input');
     if (!input) return;
-    input.value = 'спроси Андрея, дошли ли деньги';
+    input.value = 'спроси Марка, дошли ли деньги';
     input.focus();
     if (typeof autoResize === 'function') autoResize(input);
     this.closePanel();
