@@ -198,8 +198,8 @@
       "ghp_[A-Za-z0-9]{36}",
       "AKIA[0-9A-Z]{16}"
     ],
-    "$comment": "Generic heuristics only. Personal identifiers (logins, mail, hosts) live in `local_patterns_file`, which is gitignored: a list of what must not be published is itself a publication of that list. With `require_local` the exporter refuses to run when the file is absent — a scrub gate that silently weakens is worse than no gate. The exporter REFUSES to write output if any pattern matches.",
-    "local_patterns_file": "secret_scan.local.json",
+    "$comment": "Generic heuristics only. Personal identifiers live in `local_patterns_file`, which sits in the private workspace repository, NOT here: a list of what must not be published does not belong in a public repository. With `require_local` the exporter refuses to run when the file is absent — a scrub gate that silently weakens is worse than no gate. The exporter REFUSES to write output if any pattern matches.",
+    "local_patterns_file": "../../../tools/export/secret_scan.local.json",
     "require_local": true
   }
 }
