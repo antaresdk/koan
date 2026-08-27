@@ -1,0 +1,178 @@
+.privacy-chip {
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  background: var(--surface);
+  color: var(--text-dim);
+  font-size: 11px;
+}
+.privacy-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 510;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.55);
+}
+.privacy-overlay.visible { display: flex; }
+.privacy-panel {
+  width: min(920px, calc(100vw - 32px));
+  max-height: calc(100vh - 60px);
+  overflow: auto;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.38);
+}
+.privacy-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--border);
+}
+.privacy-panel-head button,
+.privacy-secondary,
+.privacy-danger {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  background: var(--surface);
+  color: var(--text);
+  padding: 7px 10px;
+}
+#privacyPanelBody { padding: 14px 16px 16px; }
+.privacy-summary-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.privacy-pill {
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 6px 10px;
+  font-size: 12px;
+  color: var(--text-dim);
+  background: var(--surface);
+}
+.privacy-pill.on {
+  color: var(--green);
+  border-color: color-mix(in srgb, var(--green) 45%, var(--border));
+}
+.privacy-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.privacy-section {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  background: var(--surface);
+  padding: 12px;
+}
+.privacy-section-wide { grid-column: 1 / -1; }
+.privacy-section h3,
+.privacy-subhead {
+  margin: 0 0 10px;
+  color: var(--text-dim);
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+.privacy-kv {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-size: 12px;
+  color: var(--text-faint);
+}
+.privacy-kv strong { color: var(--text); }
+.privacy-list,
+.privacy-action-list {
+  display: grid;
+  gap: 8px;
+}
+.privacy-line {
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.4;
+}
+.privacy-line span { color: var(--text-faint); }
+.privacy-contours {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.privacy-contour-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  background: var(--bg);
+  padding: 10px;
+}
+.privacy-contour-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.privacy-tool-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.privacy-tool-chip {
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 4px 8px;
+  font-size: 11px;
+  color: var(--text-dim);
+}
+.privacy-escalation {
+  margin-top: 10px;
+  font-size: 13px;
+  color: var(--text);
+}
+.privacy-delete-columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.privacy-action-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  padding: 10px;
+  background: var(--bg);
+}
+.privacy-action-buttons {
+  display: flex;
+  gap: 6px;
+}
+.privacy-danger {
+  color: var(--red);
+  border-color: color-mix(in srgb, var(--red) 40%, var(--border));
+}
+.privacy-export-btn {
+  width: 100%;
+  margin-top: 10px;
+}
+.privacy-muted {
+  color: var(--text-faint);
+  font-size: 12px;
+  margin-top: 2px;
+}
+@media (max-width: 860px) {
+  .privacy-grid,
+  .privacy-contours,
+  .privacy-delete-columns {
+    grid-template-columns: 1fr;
+  }
+}

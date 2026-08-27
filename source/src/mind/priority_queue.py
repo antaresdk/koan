@@ -1,0 +1,272 @@
+"""
+Priority Queue — единая очередь действий Koan с приоритетами.
+
+Заменяет двойную архитектуру (GUI agent loop + background reflections loop)
+единым приоритетным потоком. Каждое действие — ActionItem с приоритетом P0-P5.
+
+P0 CRITICAL:       user stop / emergency
+P1 USER_IMMEDIATE:  quick user task (review → execute → verify)
+P2 USER_CHAIN:      sub-steps of current user task
+P3 USER_SCHEDULED:  big tasks approved by user ("делай в фоне")
+P4 BACKGROUND:      reflections, learn, digest, review
+P5 MAINTENANCE:     housekeep, audit, rebalance
+
+Архитектурный roadmap: docs/ROADMAP_v4_unified_loop.md
+"""
+
+import threading
+import time
+from enum import IntEnum
+from dataclasses import dataclass, field
+from typing import Optional, Dict, Any, List
+
+
+# ═══════════════════════════════════════════════
+#  Priority levels
+# ═══════════════════════════════════════════════
+
+class Priority(IntEnum):
+    """Приоритеты действий. Меньше число = выше приоритет."""
+    CRITICAL = 0          # User stop, emergency
+    USER_IMMEDIATE = 1    # Quick user task (review → execute → verify)
+    USER_CHAIN = 2        # Sub-steps of current user task
+    USER_SCHEDULED = 3    # Big tasks approved by user
+    BACKGROUND = 4        # Reflections, learn, digest
+    MAINTENANCE = 5       # Housekeep, audit, rebalance
+
+
+# ═══════════════════════════════════════════════
+#  Action Item
+# ═══════════════════════════════════════════════
+
+@dataclass
+class ActionItem:
+    """Единица работы в очереди. Все действия Koan — это ActionItem."""
+
+    id: int
+    priority: Priority
+    action_type: str          # "user_review", "execute", "verify", "reflect", ...
+    payload: Dict[str, Any]   # Task-specific data
+
+    # Chain: связь с родительским действием
+    parent_id: Optional[int] = None
+    chain_id: Optional[int] = None    # ID цепочки (первый action в серии)
+
+    # Lifecycle
+    status: str = "pending"           # pending, running, paused, done, failed, cancelled
+    created_at: float = field(default_factory=time.time)
+    started_at: Optional[float] = None
+    completed_at: Optional[float] = None
+
+    # Saved state (for pause/resume)
+    state: Dict[str, Any] = field(default_factory=dict)
+
+    # SSE channel for output
+    channel: str = "background"       # "user", "background", "system"
+
+    # Result after completion
+    result: Optional[Dict[str, Any]] = None
+    error: Optional[str] = None
+
+    def to_dict(self) -> Dict[str, Any]:
+        """Сериализация для SSE/Feed."""
+        return {
+            "id": self.id,
+            "priority": self.priority.name,
+            "priority_value": int(self.priority),
+            "action_type": self.action_type,
+            "status": self.status,
+            "channel": self.channel,
+            "parent_id": self.parent_id,
+            "chain_id": self.chain_id,
+            "created_at": self.created_at,
+            "started_at": self.started_at,
+            "completed_at": self.completed_at,
+        }
+
+
+# ═══════════════════════════════════════════════
+#  Priority Queue
+# ═══════════════════════════════════════════════
+
+class KoanPriorityQueue:
+    """Thread-safe приоритетная очередь действий.
+
+    Особенности:
+    - pop() возвращает элемент с наивысшим приоритетом (наименьший P)
+    - При равном приоритете — FIFO (по created_at)
+    - pause_below() приостанавливает все элементы с приоритетом ≥ заданного
+    - preempt_event: сигнал executor-у что пришло что-то более приоритетное
+    - MAX_SIZE: защита от переполнения (отбрасывает MAINTENANCE при переполнении)
+    """
+
+    MAX_SIZE = 10000  # Защита от unbounded growth
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._items: List[ActionItem] = []
+        self._running: Optional[ActionItem] = None  # Текущий выполняемый
+        self._counter = 0  # Для генерации ID
+        self._not_empty = threading.Event()  # Сигнал: есть работа
+        self.preempt_event = threading.Event()  # Сигнал: нужна preemption
+
+    def push(self, priority: Priority, action_type: str,
+             payload: Dict[str, Any] = None,
+             parent_id: int = None, chain_id: int = None,
+             channel: str = "background") -> ActionItem:
+        """Добавить действие в очередь. Возвращает созданный ActionItem."""
+        with self._lock:
+            self._counter += 1
+            item = ActionItem(
+                id=self._counter,
+                priority=priority,
+                action_type=action_type,
+                payload=payload or {},
+                parent_id=parent_id,
+                chain_id=chain_id,
+                channel=channel,
+            )
+            self._items.append(item)
+            self._items.sort(key=lambda x: (x.priority, x.created_at))
+            self._not_empty.set()
+
+            # Overflow protection: сбрасываем MAINTENANCE при переполнении
+            pending = [i for i in self._items if i.status == "pending"]
+            if len(pending) > self.MAX_SIZE:
+                for i in reversed(self._items):
+                    if i.status == "pending" and i.priority == Priority.MAINTENANCE:
+                        i.status = "cancelled"
+                        i.completed_at = time.time()
+                        if len([x for x in self._items if x.status == "pending"]) <= self.MAX_SIZE:
+                            break
+
+            # Preemption: если пришло что-то приоритетнее текущего
+            if self._running and item.priority < self._running.priority:
+                self.preempt_event.set()
+
+        return item
+
+    def pop(self, timeout: float = None) -> Optional[ActionItem]:
+        """Получить следующий элемент для выполнения.
+
+        Блокирует до timeout секунд если очередь пуста.
+        Пропускает paused элементы.
+        """
+        if timeout and not self._not_empty.wait(timeout=timeout):
+            return None
+
+        with self._lock:
+            for i, item in enumerate(self._items):
+                if item.status == "pending":
+                    item.status = "running"
+                    item.started_at = time.time()
+                    self._running = item
+                    self._items.pop(i)
+                    self.preempt_event.clear()
+                    if not any(it.status == "pending" for it in self._items):
+                        self._not_empty.clear()
+                    return item
+            self._not_empty.clear()
+        return None
+
+    def complete(self, item_id: int, result: Dict = None, error: str = None):
+        """Пометить действие как завершённое."""
+        with self._lock:
+            if self._running and self._running.id == item_id:
+                self._running.status = "failed" if error else "done"
+                self._running.completed_at = time.time()
+                self._running.result = result
+                self._running.error = error
+                self._running = None
+
+    def pause_current(self) -> Optional[ActionItem]:
+        """Приостановить текущее выполняоане действие.
+
+        Возвращает приостановленный ActionItem (с сохранённым state)
+        или None если ничего не выполняется.
+        """
+        with self._lock:
+            if self._running:
+                self._running.status = "paused"
+                paused = self._running
+                # Вставляем обратно в очередь
+                self._items.append(paused)
+                self._items.sort(key=lambda x: (x.priority, x.created_at))
+                self._running = None
+                return paused
+        return None
+
+    def resume_paused(self):
+        """Возобновить все приостановленные действия (status: paused → pending)."""
+        with self._lock:
+            for item in self._items:
+                if item.status == "paused":
+                    item.status = "pending"
+            if any(it.status == "pending" for it in self._items):
+                self._not_empty.set()
+
+    def cancel(self, item_id: int) -> bool:
+        """Отменить действие по ID."""
+        with self._lock:
+            # Отмена текущего
+            if self._running and self._running.id == item_id:
+                self._running.status = "cancelled"
+                self._running.completed_at = time.time()
+                self._running = None
+                return True
+            # Отмена в очереди
+            for item in self._items:
+                if item.id == item_id and item.status in ("pending", "paused"):
+                    item.status = "cancelled"
+                    item.completed_at = time.time()
+                    return True
+        return False
+
+    def cancel_chain(self, chain_id: int):
+        """Отменить все действия в цепочке."""
+        with self._lock:
+            for item in self._items:
+                if item.chain_id == chain_id and item.status in ("pending", "paused"):
+                    item.status = "cancelled"
+                    item.completed_at = time.time()
+
+    def get_running(self) -> Optional[ActionItem]:
+        """Текущее выполняоане действие."""
+        return self._running
+
+    def pending_count(self) -> int:
+        """Количество ожидающих действий."""
+        with self._lock:
+            return sum(1 for it in self._items if it.status == "pending")
+
+    def has_higher_priority(self, than: Priority) -> bool:
+        """Есть ли в очереди что-то с приоритетом выше (меньшим P) чем указанный."""
+        with self._lock:
+            return any(
+                it.status == "pending" and it.priority < than
+                for it in self._items
+            )
+
+    def peek(self) -> Optional[ActionItem]:
+        """Посмотреть следующий элемент без извлечения."""
+        with self._lock:
+            for item in self._items:
+                if item.status == "pending":
+                    return item
+        return None
+
+    def status(self) -> Dict[str, Any]:
+        """Текущее состояние очереди для диагностики."""
+        with self._lock:
+            by_priority = {}
+            for p in Priority:
+                count = sum(1 for it in self._items
+                            if it.priority == p and it.status in ("pending", "paused"))
+                if count:
+                    by_priority[p.name] = count
+            return {
+                "running": self._running.to_dict() if self._running else None,
+                "pending": by_priority,
+                "total_pending": sum(by_priority.values()),
+                "total_processed": self._counter,
+            }

@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Koan Feed Widget</title>
+<link rel="stylesheet" href="css/variables.css">
+<link rel="stylesheet" href="css/chat.css">
+<style>
+  html,
+  body {
+    margin: 0;
+    min-height: 100%;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+  }
+
+  body {
+    overflow-x: hidden;
+  }
+
+  .feed-widget-shell {
+    min-height: 100vh;
+    box-sizing: border-box;
+    padding: 12px;
+    background: var(--bg);
+  }
+
+  .feed-widget-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .feed-widget-empty {
+    color: var(--text-faint);
+    font-size: 13px;
+    padding: 18px 12px;
+    text-align: center;
+  }
+
+  #streaming-slot {
+    margin-top: 10px;
+  }
+</style>
+</head>
+<body>
+  <main class="feed-widget-shell">
+    <div id="feed-container" class="feed-widget-list"></div>
+    <div id="streaming-slot"></div>
+  </main>
+
+  <script>
+    var _activeTagFilter = null;
+    window.feed = window.feed || { items: [], selectedIds: new Set(), loading: false, hasMore: false };
+    window.autoScrollEnabled = true;
+    window.entityMgr = window.entityMgr || {
+      openEntity: function(type, id) {
+        window.dispatchEvent(new CustomEvent('feed-widget-action', {
+          detail: { action: 'open_entity', type: type, id: id }
+        }));
+      }
+    };
+  </script>
+  <script src="feed_shared.js"></script>
+  <script src="js/utils.js"></script>
+  <script src="js/feed_detail.js"></script>
+  <script src="js/feed_entry.js"></script>
+  <script>
+  (function() {
+    var container = document.getElementById('feed-container');
+    var streamEl = document.getElementById('streaming-slot');
+    var streamingIds = new Set();
+    var activeTag = null;
+
+    function parseData(data) {
+      if (!data) return {};
+      if (typeof data === 'object') return data;
+      try { return JSON.parse(data); } catch (err) { return {}; }
+    }
+
+    function asArray(value) {
+      return Array.isArray(value) ? value : [];
+    }
+
+    function itemId(item) {
+      return item && item.id != null ? item.id : 'widget_' + Date.now() + '_' + Math.random().toString(36).slice(2);
+    }
+
+    function normalizeItem(item) {
+      item = item || {};
+      var data = parseData(item.data);
+      return Object.assign({}, item, {
+        id: itemId(item),
+        type: item.type || item.kind || 'system_event',
+        title: item.title || data.title || '',
+        body: item.body || item.content || item.description || data.body || '',
+        time: item.time || item.created_at || item.ts || data.time || '',
+        source: item.source || data.source || '',
+        data: data,
+        chain: item.chain || data.chain || null,
+        contexts: asArray(item.contexts || data.contexts),
+        tags: asArray(item.tags || data.tags),
+        semantic_tags: asArray(item.semantic_tags || data.semantic_tags),
+        summary_short: item.summary_short || data.summary_short || '',
+        summary_medium: item.summary_medium || data.summary_medium || ''
+      });
+    }
+
+    function sameId(left, right) {
+      return String(left == null ? '' : left) === String(right == null ? '' : right);
+    }
+
+    function applyActiveTag() {
+      Array.from(container.querySelectorAll('.feed-entry[data-id]')).forEach(function(el) {
+        if (!activeTag) {
+          el.style.display = '';
+          return;
+        }
+        var item = feed.items.find(function(candidate) { return sameId(candidate.id, el.dataset.id); });
+        var tags = asArray(item && item.tags);
+        el.style.display = tags.indexOf(activeTag) >= 0 ? '' : 'none';
+      });
+    }
+
+    function render() {
+      container.replaceChildren();
+      if (!feed.items.length) {
+        var empty = document.createElement('div');
+        empty.className = 'feed-widget-empty';
+        empty.textContent = 'Нет записей';
+        container.appendChild(empty);
+        return;
+      }
+      var fragment = document.createDocumentFragment();
+      feed.items.forEach(function(item) {
+        var entry = createFeedEntry(item);
+        if (streamingIds.has(String(item.id))) entry.classList.add('streaming');
+        fragment.appendChild(entry);
+      });
+      container.appendChild(fragment);
+      applyActiveTag();
+    }
+
+    function scrollToBottom() {
+      window.scrollTo(0, document.body.scrollHeight);
+    }
+
+    window.feedReload = function() {
+      activeTag = null;
+      _activeTagFilter = null;
+      render();
+    };
+
+    window.feedFilterByTag = function(tag) {
+      activeTag = activeTag === tag ? null : tag;
+      _activeTagFilter = activeTag;
+      render();
+      window.dispatchEvent(new CustomEvent('feed-widget-action', {
+        detail: { action: 'filter_tag', tag: tag, active: activeTag === tag }
+      }));
+    };
+
+    window.updateContextArea = window.updateContextArea || function() {};
+
+    window.FeedWidget = {
+      version: '2.0.0',
+
+      setItems: function(items) {
+        feed.items = asArray(items).map(normalizeItem);
+        render();
+      },
+
+      appendItem: function(item) {
+        var normalized = normalizeItem(item);
+        var index = feed.items.findIndex(function(existing) { return sameId(existing.id, normalized.id); });
+        if (index >= 0) feed.items[index] = normalized;
+        else feed.items.push(normalized);
+        render();
+        scrollToBottom();
+      },
+
+      updateItem: function(item) {
+        var normalized = normalizeItem(item);
+        var index = feed.items.findIndex(function(existing) { return sameId(existing.id, normalized.id); });
+        if (index >= 0) feed.items[index] = Object.assign({}, feed.items[index], normalized, {
+          data: Object.assign({}, feed.items[index].data || {}, normalized.data || {})
+        });
+        else feed.items.push(normalized);
+        render();
+      },
+
+      removeItem: function(id) {
+        feed.items = feed.items.filter(function(item) { return !sameId(item.id, id); });
+        streamingIds.delete(String(id));
+        render();
+      },
+
+      setStreaming: function(text, active) {
+        streamEl.replaceChildren();
+        if (!active || !text) return;
+        var item = normalizeItem({
+          id: '_streaming',
+          type: 'koan_response',
+          title: String(text).length > 200 ? String(text).slice(0, 200) + '...' : String(text),
+          body: String(text),
+          source: 'koan'
+        });
+        var entry = createFeedEntry(item);
+        entry.classList.add('streaming');
+        streamEl.appendChild(entry);
+        scrollToBottom();
+      },
+
+      setTheme: function(theme) {
+        document.documentElement.classList.toggle('light', theme === 'light');
+      },
+
+      scrollToBottom: scrollToBottom,
+      getVersion: function() { return this.version; },
+
+      _action: function(action, el) {
+        window.dispatchEvent(new CustomEvent('feed-widget-action', {
+          detail: { action: action, text: el ? el.textContent.trim() : '' }
+        }));
+      },
+
+      _copy: function(btn) {
+        if (typeof copyCode === 'function') copyCode(btn);
+      }
+    };
+
+    render();
+  })();
+  </script>
+</body>
+</html>

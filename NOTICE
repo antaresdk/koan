@@ -1,0 +1,29 @@
+Koan
+Copyright 2026 Antares (antaresdk)
+
+This product includes software developed by Antares and the Koan
+contributors.
+
+Licensed under the Apache License, Version 2.0. See the LICENSE file
+for the full license text.
+
+-------------------------------------------------------------------------------
+Trademark notice
+-------------------------------------------------------------------------------
+
+"Koan" and the Koan logo are trademarks of Antares (antaresdk). The Apache
+License 2.0 grants rights to the source code only; it does NOT grant any
+rights to use these trademarks. You may state, factually and without implying
+endorsement, that your software is "built on Koan" or "based on Koan". You may
+NOT name a fork or a competing hosted service "Koan", nor use the Koan name or
+logo in a way that suggests official affiliation. See README.md ("Name and
+trademark") for details.
+
+-------------------------------------------------------------------------------
+Third-party components
+-------------------------------------------------------------------------------
+
+This project depends on third-party open-source software at runtime (for
+example, a local LLM runtime such as Ollama and various Python packages). Each
+such component remains under its own license. See the dependency manifests
+(requirements files) and the upstream projects for their respective notices.

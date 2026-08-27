@@ -1,0 +1,280 @@
+﻿/* ═══════════════════════════════════════════════════
+   Layout — Header, Main, Sidebar shell
+   ═══════════════════════════════════════════════════ */
+
+.header {
+  height: var(--header-h);
+  background: var(--bg-secondary);
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 16px;
+  position: relative;
+  z-index: 100;
+}
+
+.logo {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 700;
+  font-size: 15px;
+  letter-spacing: 2px;
+  color: var(--text);
+}
+.logo-icon { flex-shrink: 0; }
+
+.header-right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+/* Status indicator */
+.status-indicator {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--green);
+  letter-spacing: 0.5px;
+}
+.status-indicator.offline { color: var(--red); }
+.status-dot-inner {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--green);
+  box-shadow: 0 0 6px var(--green);
+  animation: pulse 2.5s ease-in-out infinite;
+}
+.status-indicator.offline .status-dot-inner {
+  background: var(--red);
+  box-shadow: 0 0 6px var(--red);
+  animation: none;
+}
+
+/* Main layout — grid: сайдбар + стрелка в одной колонке, контент во второй */
+.main {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  grid-template-rows: minmax(0, 1fr);
+  flex: 1 1 auto;
+  min-height: 0;
+  position: relative;
+}
+
+/* Sidebar */
+.sidebar {
+  grid-column: 1;
+  grid-row: 1;
+  position: relative;
+  width: var(--sidebar-w);
+  min-width: var(--sidebar-w);
+  background: var(--bg-secondary);
+  border-right: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  transition: width var(--speed) var(--ease), min-width var(--speed) var(--ease);
+}
+.sidebar.collapsed {
+  width: 0;
+  min-width: 0;
+  border-right: none;
+}
+.sidebar.collapsed .sidebar-tabs,
+.sidebar.collapsed .sidebar-scroll { display: none; }
+
+.sidebar-tabs {
+  display: flex;
+  gap: 1px;
+  padding: 4px 6px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg);
+  flex-shrink: 0;
+}
+.sidebar-tabs button {
+  flex: 1;
+  padding: 6px 2px;
+  border-radius: var(--radius-xs);
+  color: var(--text-faint);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: all var(--speed) var(--ease);
+  position: relative;
+}
+.sidebar-tabs button:hover { color: var(--text-dim); background: var(--surface); }
+.sidebar-tabs button.active {
+  color: var(--accent);
+  background: var(--accent-soft);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+.sidebar-tabs button:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 1px;
+}
+.sidebar-tabs button svg { pointer-events: none; }
+.sidebar-tabs .tab-badge {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 4px;
+  border-radius: 7px;
+  background: var(--red);
+  color: #fff;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 14px;
+  text-align: center;
+}
+
+.sidebar-scroll {
+  flex: 1;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+/* Tab panes */
+.tab-pane { display: none; }
+.tab-pane.active { display: block; }
+.tab-pane.flex-col { flex-direction: column; }
+.tab-pane.flex-col.active { display: flex; }
+
+/* Sidebar toggle — в той же grid-ячейке, что и сайдбар (не left: var(--sidebar-w)) */
+.main > .sidebar-toggle {
+  grid-column: 1;
+  grid-row: 1;
+  place-self: center end;
+  position: relative;
+  z-index: 120;
+  width: 20px;
+  height: 48px;
+  margin-right: -10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left: none;
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  color: var(--text-faint);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: margin var(--speed) var(--ease), color var(--speed);
+  flex-shrink: 0;
+  pointer-events: auto;
+}
+.main > .sidebar-toggle:hover { color: var(--text); background: var(--surface-bright); }
+.sidebar.collapsed ~ .sidebar-toggle {
+  place-self: center start;
+  margin-right: 0;
+  margin-left: 0;
+  border-left: 1px solid var(--border);
+}
+
+/* Common toolbar */
+.toolbar-label {
+  font-size: 11px;
+  color: var(--text-dim);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+
+/* Icon buttons */
+.icon-btn {
+  width: 28px;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-xs);
+  color: var(--text-dim);
+  transition: all var(--speed);
+}
+.icon-btn:hover { color: var(--text); background: var(--surface-hover); }
+.icon-btn svg { pointer-events: none; }
+
+/* Mobile hamburger button — hidden on desktop, shown by media query below */
+.mobile-menu-btn {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--radius-xs);
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  transition: all var(--speed);
+  flex-shrink: 0;
+}
+.mobile-menu-btn:hover { color: var(--text); background: var(--surface-hover); }
+
+/* Responsive */
+@media (max-width: 768px) {
+  .sidebar {
+    width: 280px;
+    min-width: 280px;
+    position: fixed;
+    left: 0;
+    top: var(--header-h);
+    bottom: 0;
+    z-index: 200;
+    height: auto;
+    transform: translateX(0);
+    transition: transform var(--speed) var(--ease);
+  }
+  .sidebar.collapsed {
+    width: 280px;
+    min-width: 280px;
+    transform: translateX(-100%);
+    border-right: none;
+  }
+  .sidebar.collapsed .sidebar-tabs,
+  .sidebar.collapsed .sidebar-scroll { display: flex; }
+  .main > .sidebar-toggle { display: none; }
+  .mobile-menu-btn { display: flex; }
+  .sidebar-tabs {
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+    flex-wrap: nowrap;
+  }
+  .sidebar-tabs::-webkit-scrollbar { display: none; }
+  .sidebar-tabs button {
+    min-height: 44px;
+    flex: 1;
+    min-width: 0;
+  }
+}
+
+.main > .chat-area {
+  grid-column: 2;
+  grid-row: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+#sidebarOverlay,
+.sidebar-overlay {
+  grid-column: 1 / -1;
+  grid-row: 1;
+}
+
+/* Mobile overlay when sidebar open */
+.sidebar-overlay {
+  display: none;
+  position: fixed;
+  inset: 0;
+  top: var(--header-h);
+  background: rgba(0,0,0,0.5);
+  z-index: 199;
+}
+@media (max-width: 768px) {
+  .sidebar-overlay.visible { display: block; }
+}

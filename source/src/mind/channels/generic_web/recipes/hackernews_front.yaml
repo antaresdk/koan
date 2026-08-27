@@ -1,0 +1,41 @@
+id: hackernews_front
+title: Hacker News — Front Page
+channel_type: hackernews
+base_url: https://news.ycombinator.com
+icon: 🟠
+version: "1"
+description: |
+  Лента главной страницы Hacker News (https://news.ycombinator.com).
+  Авторизация не требуется. Подходит как пример простейшего публичного
+  источника для Generic Web Adapter: 30 постов с заголовком, URL, автором,
+  рейтингом и временем публикации.
+
+auth_flow: []
+
+# fetch_flow: грузим front page и извлекаем все строки .athing
+fetch_flow:
+  - type: goto
+    url: https://news.ycombinator.com/news
+
+  - type: wait_for
+    selector: tr.athing
+    timeout_ms: 15000
+
+  - type: extract_all
+    selector: tr.athing
+    max_items: 30
+    output_key: stories
+    items:
+      title:
+        selector: span.titleline > a
+        attr: text
+      url:
+        selector: span.titleline > a
+        attr: href
+      site:
+        selector: span.sitestr
+        attr: text
+
+execute_flow: []
+
+list_channels_flow: []

@@ -1,0 +1,152 @@
+﻿/* ═══════════════════════════════════════════════════
+   Activity section, Mode bar, Background live
+   ═══════════════════════════════════════════════════ */
+
+.activity-section {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+}
+.activity-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  margin-bottom: 6px;
+}
+
+.activity-pulse {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.activity-pulse.idle { background: var(--text-faint); }
+.activity-pulse.active {
+  background: var(--green);
+  box-shadow: 0 0 8px var(--green);
+  animation: pulse 1.5s ease-in-out infinite;
+}
+
+.mode-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  font-size: 12px;
+}
+.mode-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-faint);
+  flex-shrink: 0;
+}
+.mode-bar.busy .mode-dot {
+  background: var(--accent);
+  animation: pulse 1s infinite;
+}
+.mode-label { color: var(--text-dim); flex: 1; }
+.mode-iter { font-size: 11px; color: var(--text-faint); font-variant-numeric: tabular-nums; }
+
+/* ── Brief active process ── */
+.act-brief {
+  font-size: 11px;
+  color: var(--text-dim);
+  padding: 3px 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ── Background live entries ── */
+.bg-live-panel {
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+}
+.bg-entry {
+  padding: 6px 10px;
+  margin-bottom: 4px;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  animation: fadeIn 0.2s ease;
+}
+.bg-entry-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 500;
+}
+.bg-entry-mode {
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 6px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.bg-entry-title {
+  color: var(--text);
+  flex: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.bg-entry-time { font-size: 10px; color: var(--text-faint); }
+
+.bg-steps {
+  margin-top: 4px;
+  padding-left: 8px;
+  font-size: 11px;
+  color: var(--text-dim);
+  max-height: 100px;
+  overflow-y: auto;
+}
+.bg-step {
+  padding: 1px 0;
+  display: flex;
+  gap: 4px;
+}
+.bg-step-icon { width: 14px; text-align: center; flex-shrink: 0; }
+
+/* ── Live streaming indicator ── */
+.streaming-indicator {
+  display: inline-flex;
+  gap: 3px;
+  align-items: center;
+  margin-left: 6px;
+}
+.streaming-indicator span {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: pulse 1.4s ease-in-out infinite;
+}
+.streaming-indicator span:nth-child(2) { animation-delay: 0.2s; }
+.streaming-indicator span:nth-child(3) { animation-delay: 0.4s; }
+
+/* ── Thinking skeleton (waiting for first token) ── */
+@keyframes shimmer {
+  0% { background-position: -200px 0; }
+  100% { background-position: 200px 0; }
+}
+.thinking-skeleton .feed-body-text {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.skeleton-line {
+  height: 12px;
+  border-radius: 4px;
+  background: linear-gradient(90deg, var(--surface-bright) 25%, var(--surface-active) 50%, var(--surface-bright) 75%);
+  background-size: 400px 100%;
+  animation: shimmer 1.5s ease-in-out infinite;
+}
+.skeleton-line:nth-child(1) { width: 85%; }
+.skeleton-line:nth-child(2) { width: 65%; }
+.skeleton-line:nth-child(3) { width: 45%; }

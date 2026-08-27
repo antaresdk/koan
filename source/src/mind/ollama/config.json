@@ -1,0 +1,14 @@
+{
+  "model": "qwen3.5:9b",
+  "host": "127.0.0.1",
+  "port": 11434,
+  "options": {
+    "num_ctx": 32768,
+    "num_gpu": 99,
+    "temperature": 0.15,
+    "top_p": 0.9,
+    "repeat_penalty": 1.1
+  },
+  "keepalive": "24h",
+  "response_language": "Russian"
+}
