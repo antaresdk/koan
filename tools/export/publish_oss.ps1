@@ -50,6 +50,66 @@ Write-Host "Source : $srcBase"  -ForegroundColor Cyan
 Write-Host "Dest   : $destBase" -ForegroundColor Cyan
 Write-Host ("Mode   : {0}" -f ($(if ($DryRun) { 'DRY RUN' } else { 'WRITE' }))) -ForegroundColor Yellow
 
+# --- Private exclude companion (fail closed) ------------------------------
+#
+# Список исключений сам является публикацией. Этот манифест лежит в ПУБЛИЧНОМ
+# репозитории (origin = github.com/antaresdk/koan) и уезжает наружу вместе с
+# проекцией; строка `exclude_globs`, называющая приватную площадку, публикует
+# ровно то, что призвана скрыть. Скраб-гейт её не ловит: он сканирует отобранные
+# файлы приватного дерева, а не собственные tools/ этого репозитория.
+#
+# Поэтому такие записи живут в файле-компаньоне ВНУТРИ приватного репозитория
+# зонтика и подмешиваются к `exclude_globs` на запуске. Держит их граница
+# репозитория, а не `.gitignore`: файл осознанно версионируется зонтиком —
+# зонтик приватный, а незаверсионированный файл существует в одном экземпляре и
+# теряется вместе с диском, после чего экспорт не запускается вовсе.
+#
+# Обход «исключить каталог целиком, а публичные файлы вернуть в include» не
+# работает по построению: отбор ниже проверяет exclude раньше include, и exclude
+# выигрывает всегда. Приватное исключение обязано называть конкретные пути.
+#
+# Наружу печатаются только счётчики. Сами globs в вывод не идут по той же
+# причине, по которой они не лежат в манифесте.
+$excludeGlobs = @($manifest.exclude_globs)
+$publicExcludeCount = $excludeGlobs.Count
+
+if ($manifest.local_excludes_file) {
+    $localExclPath = Join-Path (Split-Path -Parent $manifestPath) $manifest.local_excludes_file
+    if (Test-Path $localExclPath) {
+        $localExclCfg   = Get-Content $localExclPath -Raw | ConvertFrom-Json
+        $localExclGlobs = @($localExclCfg.exclude_globs)
+        if ($localExclGlobs.Count -eq 0 -and $manifest.require_local_excludes) {
+            # Пустой компаньон — та же тихая деградация, что и отсутствующий,
+            # только на шаг позже. Отказ, а не предупреждение.
+            throw ("Projection excludes: private companion is present but carries no " +
+                   "exclude_globs: $localExclPath`n" +
+                   "An empty companion is indistinguishable from a missing one: the " +
+                   "projection would run with public exclusions only. Fill it as " +
+                   "{`"exclude_globs`": [...]} with the paths that must never reach the " +
+                   "public repo, or set require_local_excludes to false and accept a " +
+                   "weaker gate.")
+        }
+        $excludeGlobs += $localExclGlobs
+        Write-Host ("Excludes: {0} public + {1} private glob(s)." -f `
+            $publicExcludeCount, $localExclGlobs.Count) -ForegroundColor Green
+    } elseif ($manifest.require_local_excludes) {
+        throw ("Projection excludes: private companion not found: $localExclPath`n" +
+               "It lives in the private workspace repository on purpose: a list of what " +
+               "must not be published is itself a publication of that list, and this " +
+               "manifest is tracked by the PUBLIC repository.`n" +
+               "Create it as {`"exclude_globs`": [...]} with the paths that must never " +
+               "reach the public repo, or set require_local_excludes to false and accept " +
+               "a weaker gate.")
+    } else {
+        Write-Host ("Excludes: private companion absent, {0} public glob(s) only." -f `
+            $publicExcludeCount) -ForegroundColor Yellow
+    }
+} elseif ($manifest.require_local_excludes) {
+    throw ("Projection excludes: require_local_excludes is set, but the manifest " +
+           "declares no local_excludes_file. The gate cannot be satisfied; fix the " +
+           "manifest rather than the flag.")
+}
+
 # --- Glob helpers ---------------------------------------------------------
 function Convert-GlobToRegex([string]$glob) {
     # Normalize separators to '/'
@@ -80,7 +140,7 @@ function Convert-GlobToRegex([string]$glob) {
 }
 
 $includeRegex = @($manifest.include_globs | ForEach-Object { Convert-GlobToRegex $_ })
-$excludeRegex = @($manifest.exclude_globs | ForEach-Object { Convert-GlobToRegex $_ })
+$excludeRegex = @($excludeGlobs | ForEach-Object { Convert-GlobToRegex $_ })
 
 function Test-AnyMatch([string]$rel, [string[]]$patterns) {
     foreach ($p in $patterns) {
@@ -113,20 +173,31 @@ $patterns = @($scanCfg.patterns)
 $failOnMatch = [bool]$scanCfg.fail_on_match
 
 # Личные идентификаторы держатся вне публичного репозитория: список того, что нельзя
-# публиковать, сам является публикацией этого списка. Файл в .gitignore.
+# публиковать, сам является публикацией этого списка.
+#
+# Файл НЕ в .gitignore — до 2026-08-27 здесь стояло именно это, и утверждение было
+# неверным. Он лежит в другом репозитории: приватный зонтик версионирует его
+# осознанно (`git ls-files` его перечисляет), а сюда, в публичное дерево, он не
+# попадает потому, что его тут нет, а не потому, что его кто-то игнорирует.
+# Разница практическая: игнор теряет файл вместе с диском, а этот существует в
+# истории приватного зонтика, и без него экспорт не запускается вовсе.
+$genericCount  = @($scanCfg.patterns).Count
+$personalCount = 0
 if ($scanCfg.local_patterns_file) {
     $localPath = Join-Path (Split-Path -Parent $manifestPath) $scanCfg.local_patterns_file
     if (Test-Path $localPath) {
         $localCfg = Get-Content $localPath -Raw | ConvertFrom-Json
         $patterns += @($localCfg.patterns)
+        $personalCount = @($localCfg.patterns).Count
         Write-Host ("Secret scan: {0} generic + {1} personal patterns." -f `
-            @($scanCfg.patterns).Count, @($localCfg.patterns).Count) -ForegroundColor Green
+            $genericCount, $personalCount) -ForegroundColor Green
     } elseif ($scanCfg.require_local) {
         # Гейт, который молча слабеет, хуже отсутствующего: отказ, а не предупреждение.
         throw ("Secret scan: personal pattern file not found: $localPath`n" +
-               "It is gitignored on purpose. Create it as {`"patterns`": [...]} with the " +
-               "logins, mail addresses and hosts that must never reach the public repo, " +
-               "or set secret_scan.require_local to false and accept a weaker gate.")
+               "It lives in the private workspace repository on purpose, not in this " +
+               "public one. Create it as {`"patterns`": [...]} with the logins, mail " +
+               "addresses and hosts that must never reach the public repo, or set " +
+               "secret_scan.require_local to false and accept a weaker gate.")
     } else {
         Write-Host "Secret scan: personal pattern file absent, generic patterns only." `
             -ForegroundColor Yellow
@@ -134,18 +205,32 @@ if ($scanCfg.local_patterns_file) {
 }
 
 $violations = New-Object System.Collections.Generic.List[string]
+$scannedCount = 0
 foreach ($item in $selected) {
     # Only scan text-like files
     if ($item.Rel -match '\.(py|md|json|yml|yaml|txt|cfg|ini|toml|js|css|html)$') {
         $content = Get-Content -LiteralPath $item.Full -Raw -ErrorAction SilentlyContinue
         if ($null -eq $content) { continue }
-        foreach ($pat in $patterns) {
+        $scannedCount++
+        for ($pi = 0; $pi -lt $patterns.Count; $pi++) {
+            $pat = $patterns[$pi]
             if ([System.Text.RegularExpressions.Regex]::IsMatch($content, $pat)) {
-                $violations.Add(("{0}  ::  /{1}/" -f $item.Rel, $pat))
+                # Общие эвристики печатаются дословно: они и так лежат в этом публичном
+                # манифесте. Личные — по номеру: вывод экспортёра оседает в логах, в
+                # транскриптах и в чужих терминалах, а список личных идентификаторов
+                # публикацией быть не должен нигде, включая консоль. Номер разрешается
+                # по приватному файлу-компаньону.
+                $label = "/$pat/"
+                if ($pi -ge $genericCount) {
+                    $label = "personal pattern #{0} (resolve via secret_scan.local.json)" -f ($pi - $genericCount + 1)
+                }
+                $violations.Add(("{0}  ::  {1}" -f $item.Rel, $label))
             }
         }
     }
 }
+
+$skippedCount = $selected.Count - $scannedCount
 
 if ($violations.Count -gt 0) {
     Write-Host "SECRET SCAN: potential secrets/PII detected:" -ForegroundColor Red
@@ -156,7 +241,17 @@ if ($violations.Count -gt 0) {
         Write-Host "WARNING: continuing despite matches (fail_on_match=false)." -ForegroundColor Yellow
     }
 } else {
-    Write-Host "Secret scan: clean." -ForegroundColor Green
+    # `Secret scan: clean` читалось как «личных данных нет», а означало «ни один из
+    # образцов не совпал». Разница не академическая: гейт печатал `clean` над деревом
+    # с живыми утечками, потому что их формы в списке не было. Вывод обязан называть
+    # свой предмет — закрытый список образцов, а не персональные данные вообще.
+    Write-Host ("Secret scan: no match. {0} of {1} selected file(s) scanned ({2} skipped: not text-like)." -f `
+        $scannedCount, $selected.Count, $skippedCount) -ForegroundColor Green
+    Write-Host ("             Checked against a CLOSED list of {0} generic + {1} personal pattern(s)." -f `
+        $genericCount, $personalCount) -ForegroundColor Green
+    Write-Host "             This proves those patterns are absent. It does NOT prove the projection" -ForegroundColor Yellow
+    Write-Host "             is free of personal data: an identifier whose form is not in the list" -ForegroundColor Yellow
+    Write-Host "             passes unseen. Review the diff." -ForegroundColor Yellow
 }
 
 # --- Copy ----------------------------------------------------------------

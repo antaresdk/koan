@@ -180,6 +180,9 @@
     "src/mind/goals/area_inference_step.py",
     "src/mind/reflections/entity_setup.py"
   ],
+  "$comment_local_excludes": "This manifest is tracked by the PUBLIC repository, so `exclude_globs` above is itself published: a line naming a private venue publishes exactly what it hides, and the secret scan does not catch it (the scan reads the selected files of the private tree, not this repository's own tools/). Exclusions that carry personal identifiers therefore live in a companion file inside the private workspace repository and are merged into `exclude_globs` at run time. With `require_local_excludes` the exporter REFUSES to run when the companion is absent or empty: exclusions that silently degrade to none are worse than no exclusions. Note that `exclude` is evaluated BEFORE `include`, so a broad private exclude cannot be narrowed by a public include — private entries must name concrete paths.",
+  "local_excludes_file": "../../../tools/export/projection.excludes.local.json",
+  "require_local_excludes": true,
   "trim": [
     {
       "file": "src/mind/base_plugins/relay_connect.py",
