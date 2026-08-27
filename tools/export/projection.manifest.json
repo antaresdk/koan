@@ -1,7 +1,7 @@
 {
-  "$comment": "One-way projection manifest: defines what is copied from the private ai_koan tree into the public koan repo. WHITELIST model: only listed paths are exported. Edit deliberately. See tools/export/README.md.",
+  "$comment": "One-way projection manifest: defines what is copied from the private koan tree into the public koan repo. WHITELIST model: only listed paths are exported. Edit deliberately. See tools/export/README.md.",
   "version": 1,
-  "source_root": "..\\ai_koan",
+  "source_root": "..\\koan",
   "source_subdir": "source",
   "dest_subdir": "source",
 

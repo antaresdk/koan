@@ -1,4 +1,4 @@
-"""Import-smoke for the public projection. Run with ai_koan venv python.
+"""Import-smoke for the public projection. Run with the koan venv python.
 
 Adds the public source/src/mind to sys.path and tries to import the heavy
 aggregator modules. Reports the first error per module. Exit 0 if all import.
@@ -9,7 +9,8 @@ import sys
 import traceback
 from pathlib import Path
 
-PUBLIC_MIND = Path(r"C:\projects\koan_public\source\src\mind")
+# Resolved from this file, not a hard-coded drive path.
+PUBLIC_MIND = Path(__file__).resolve().parents[2] / "source" / "src" / "mind"
 sys.path.insert(0, str(PUBLIC_MIND))
 
 MODULES = [

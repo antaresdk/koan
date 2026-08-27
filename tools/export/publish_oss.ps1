@@ -1,7 +1,7 @@
 #requires -version 5.1
 <#
 .SYNOPSIS
-    One-way projection of the private ai_koan source tree into the public koan
+    One-way projection of the private koan source tree into the public koan
     repository, according to tools/export/projection.manifest.json.
 
 .DESCRIPTION
@@ -40,7 +40,7 @@ $manifest = Get-Content $manifestPath -Raw | ConvertFrom-Json
 
 $sourceRoot = Resolve-Path (Join-Path $repoRoot $manifest.source_root) -ErrorAction SilentlyContinue
 if (-not $sourceRoot) {
-    throw "Source root not found: $($manifest.source_root) (resolved from $repoRoot). Make sure the private ai_koan repo sits next to koan_public."
+    throw "Source root not found: $($manifest.source_root) (resolved from $repoRoot). Make sure the private koan repo sits next to koan-public."
 }
 
 $srcBase  = Join-Path $sourceRoot $manifest.source_subdir

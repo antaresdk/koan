@@ -1,7 +1,7 @@
 # Export / projection tooling
 
 This directory contains the machinery that produces the **public** `koan`
-repository from the **private** `ai_koan` source tree.
+repository from the **private** `koan` source tree.
 
 ## Why a projection?
 
@@ -18,7 +18,7 @@ marketing assets into this repository root.
 
 - **`projection.manifest.json`** — the whitelist. Defines:
   - `source_root` / `source_subdir` — where the private tree is (relative to the
-    public repo root, e.g. `..\ai_koan\source`).
+    public repo root, e.g. `..\koan\source`).
   - `include_globs` — what to publish (WHITELIST).
   - `exclude_globs` — hard exclusions applied on top of includes.
   - `trim` — files that need manual editing after copy.
@@ -28,8 +28,8 @@ marketing assets into this repository root.
 
 ## Usage
 
-From the public repo root, with the private `ai_koan` repo checked out next to
-it (`..\ai_koan`):
+From the public repo root, with the private `koan` repo checked out next to
+it (`..\koan`):
 
 ```powershell
 # Preview what would be copied — writes nothing
