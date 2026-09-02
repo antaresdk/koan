@@ -16,6 +16,18 @@ Koan is a single local process with three cooperating parts:
 
 Everything is backed by a **local store** (SQLite + JSON on disk).
 
+<!-- koan:gen counts.public -->
+<!-- сгенерировано `python -m docsys stamp` — руками не править -->
+| what | how many |
+|---|---|
+| modules | 312 |
+| lines of code | 133 056 |
+| language | `py` |
+| code root | `source/src/mind` |
+
+This tree is a one-way projection of a larger private codebase: its modules are a copy, and these numbers must not be added to the numbers of the source tree.
+<!-- /koan:gen -->
+
 ```
             ┌─────────────────────────────────────────────┐
             │                  GUI / API                   │

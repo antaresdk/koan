@@ -154,6 +154,18 @@ giving an autonomous agent access to.
 
 ## Project status
 
+<!-- koan:gen counts.public -->
+<!-- сгенерировано `python -m docsys stamp` — руками не править -->
+| what | how many |
+|---|---|
+| modules | 312 |
+| lines of code | 133 056 |
+| language | `py` |
+| code root | `source/src/mind` |
+
+This tree is a one-way projection of a larger private codebase: its modules are a copy, and these numbers must not be added to the numbers of the source tree.
+<!-- /koan:gen -->
+
 Public **beta**. The Core tier is intended to be stable and runnable. Gated-tier
 subsystems are experimental and may change or be incomplete. Expect rough edges
 and breaking changes; pin a tag if you need stability. See
