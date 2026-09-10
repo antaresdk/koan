@@ -292,7 +292,7 @@ foreach ($item in $selected) {
             # файлу-компаньону.
             $label = "/$pat/"
             if ($pi -ge $genericCount) {
-                $label = "personal pattern #{0} (resolve via secret_scan.local.json)" -f ($pi - $genericCount + 1)
+                $label = "personal pattern #{0} (resolve via secret_scan.private.json)" -f ($pi - $genericCount + 1)
             }
             $violations.Add(("{0}  ::  {1}" -f $item.Rel, $label))
         }
@@ -318,7 +318,7 @@ foreach ($item in $selected) {
         if ($mCount -gt 0) {
             $rlabel = "/$rpat/"
             if ($ri -ge $genericReviewCount) {
-                $rlabel = "review pattern #{0} (resolve via secret_scan.local.json)" -f ($ri - $genericReviewCount + 1)
+                $rlabel = "review pattern #{0} (resolve via secret_scan.private.json)" -f ($ri - $genericReviewCount + 1)
             }
             $reviews.Add(("{0}  ~~  {1}  x{2}" -f $item.Rel, $rlabel, $mCount))
             [void]$reviewFiles.Add($item.Rel)
