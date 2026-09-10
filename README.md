@@ -158,8 +158,8 @@ giving an autonomous agent access to.
 <!-- сгенерировано `python -m docsys stamp` — руками не править -->
 | what | how many |
 |---|---|
-| modules | 312 |
-| lines of code | 133 056 |
+| modules | 310 |
+| lines of code | 132 679 |
 | language | `py` |
 | code root | `source/src/mind` |
 
