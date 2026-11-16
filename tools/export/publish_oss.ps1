@@ -167,6 +167,12 @@ if ($selected.Count -eq 0) {
     throw "Nothing selected. Check the manifest globs and source layout."
 }
 
+# Copied code must travel with its origin notices and complete licence texts.
+$thirdPartySelected = @($selected | Where-Object { $_.Rel -like 'src/mind/third_party/*' }).Count -gt 0
+if ($thirdPartySelected -and -not ($selected | Where-Object { $_.Rel -eq 'src/mind/third_party/NOTICES.md' })) {
+    throw 'Third-party code selected without src/mind/third_party/NOTICES.md. Refusing projection.'
+}
+
 # --- Secret scan (fail closed) -------------------------------------------
 $scanCfg  = $manifest.secret_scan
 $patterns = @($scanCfg.patterns)
@@ -395,6 +401,27 @@ if ($DryRun) {
     Write-Host "DRY RUN complete. Nothing written." -ForegroundColor Yellow
 } else {
     Write-Host ("Wrote {0} file(s)." -f $written) -ForegroundColor Green
+}
+
+# Root NOTICE is a generated projection artifact too. Keep the section stable
+# across reruns, preserve the existing trademark/runtime notices, and never
+# change it during a preview. This runs only after the secret scan succeeds.
+if ($thirdPartySelected -and -not $DryRun) {
+    $noticePath = Join-Path $repoRoot 'NOTICE'
+    $noticeText = if (Test-Path $noticePath) { [System.IO.File]::ReadAllText($noticePath) } else { '' }
+    if ($noticeText -notmatch '(?m)^Third-party code\r?$') {
+        $section = @'
+
+-------------------------------------------------------------------------------
+Third-party code
+-------------------------------------------------------------------------------
+
+This product includes code copied and adapted from third-party projects.
+See source/src/mind/third_party/NOTICES.md for origins, copyright notices,
+modifications, and complete MIT, BSD and Apache license texts.
+'@
+        [System.IO.File]::WriteAllText($noticePath, $noticeText.TrimEnd() + "`n" + $section + "`n", (New-Object System.Text.UTF8Encoding($false)))
+    }
 }
 
 # --- Inject projection stubs ---------------------------------------------

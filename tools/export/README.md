@@ -26,6 +26,13 @@ marketing assets into this repository root.
 - **`publish_oss.ps1`** — the exporter. Reads the manifest, scans for
   secrets/PII (fail-closed), and copies whitelisted files into `source/`.
 
+The whitelist includes `src/mind/third_party/**`, including `NOTICES.md` and
+the complete upstream license texts it contains. The exporter refuses a
+selection that includes third-party files without that notices file. On a
+write run it also generates the `Third-party code` section in the root
+`NOTICE`, linking to `source/src/mind/third_party/NOTICES.md`; reruns preserve
+the section without duplicating it. `-DryRun` changes neither file.
+
 ## Usage
 
 From the public repo root, with the private `koan` repo checked out next to

@@ -5,6 +5,7 @@
   "source_subdir": "source",
   "dest_subdir": "source",
   "include_globs": [
+    "src/mind/third_party/**",
     "src/mind/api/**",
     "src/mind/cli.py",
     "src/mind/gui_app.py",
