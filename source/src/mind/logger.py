@@ -3,8 +3,11 @@ Koan Logger — Логирование процессов сознания.
 
 Все модули используют этот логгер для вывода информации
 о происходящих процессах в терминал И в лог-файлы.
+KOAN_LOG_ROOT задаёт явный каталог журналов, в том числе при импорте модуля;
+без него сохраняется выбор каталога исходников или установленной сборки.
 """
 
+import os
 import re
 import sys
 import atexit
@@ -97,16 +100,31 @@ class KoanLogger:
     def _init_file_logging(self):
         """Инициализация файлового логирования."""
         try:
+            log_root = os.environ.get("KOAN_LOG_ROOT")
             # Определяем директорию для логов
+            build = None
+            if not log_root and not getattr(sys, 'frozen', False):
+                try:
+                    import instruments_path
+                    build = instruments_path.build_root()
+                except Exception:
+                    build = None
             if getattr(sys, 'frozen', False):
                 # Запущен как .exe: build/mind/koan/koan.exe → build/data/_logs
                 base_dir = Path(sys.executable).parent.parent.parent / "data"
+            elif build is not None:
+                # Исходники ядра из сборки (тело в трее, ARCH-3437 С6): лог туда же, куда у koan.exe,
+                # а не рядом с кодом в build/source/src/mind.
+                base_dir = build / "data"
             else:
                 # Запущен как скрипт Python — логи рядом с модулем (временно, до set_log_dir)
                 base_dir = Path(__file__).parent
 
-            self._log_dir = base_dir / "_logs" if getattr(sys, 'frozen', False) else base_dir / "logs"
-            self._log_dir.mkdir(exist_ok=True)
+            self._log_dir = Path(log_root) if log_root else (
+                base_dir / "_logs" if (getattr(sys, 'frozen', False) or build is not None)
+                else base_dir / "logs"
+            )
+            self._log_dir.mkdir(parents=bool(log_root), exist_ok=True)
 
             # Открываем лог-файл с датой
             log_name = f"koan_{datetime.now().strftime('%Y-%m-%d')}.log"

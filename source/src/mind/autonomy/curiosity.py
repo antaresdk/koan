@@ -23,6 +23,9 @@ from datetime import datetime, timezone
 from typing import Callable, Dict, List, Mapping, Optional
 
 UCB_C = 1.4
+CONSCIOUS_PRIORITY_BOOST = 10.0
+HIGH_COLLECTION_BOOST = 100.0
+URGENT_COLLECTION_BOOST = 1000.0
 
 DEFAULT_DAILY_BUDGET: Mapping[str, int] = {
     "tokens": 10_000,
@@ -56,15 +59,29 @@ def _budget_exhausted(used: Mapping[str, int], budget: Mapping[str, int]) -> boo
     return False
 
 
+def _priority_boost(candidate: dict) -> float:
+    data = candidate.get("data") or {}
+    if str(data.get("priority_source") or "").strip().lower() != "conscious":
+        return 0.0
+    collection_priority = str(data.get("collection_priority") or "").strip().lower()
+    if collection_priority == "urgent":
+        return URGENT_COLLECTION_BOOST
+    if collection_priority == "high":
+        return HIGH_COLLECTION_BOOST
+    return CONSCIOUS_PRIORITY_BOOST
+
+
 def _ucb_score(candidate: dict, total_attempts: int) -> float:
     data = candidate.get("data") or {}
     base = float(data.get("score", 0.0))
     attempts = int(data.get("attempts", 0))
     if attempts == 0:
-        return base + 1.0  # exploration bonus for never-tried candidates
-    if total_attempts <= 0:
-        return base
-    return base + UCB_C * math.sqrt(math.log(total_attempts + 1) / attempts)
+        score = base + 1.0  # exploration bonus for never-tried candidates
+    elif total_attempts <= 0:
+        score = base
+    else:
+        score = base + UCB_C * math.sqrt(math.log(total_attempts + 1) / attempts)
+    return score + _priority_boost(candidate)
 
 
 def _select_candidates(
@@ -181,6 +198,7 @@ def run_cycle(
 
 
 __all__ = [
+    "CONSCIOUS_PRIORITY_BOOST",
     "CycleResult",
     "DEFAULT_DAILY_BUDGET",
     "ProbeOutcome",

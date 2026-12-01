@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Koan Feed Widget</title>
 <link rel="stylesheet" href="css/variables.css">
+<link rel="stylesheet" href="css/components.css">
 <link rel="stylesheet" href="css/chat.css">
 <style>
   html,
@@ -34,8 +35,8 @@
   }
 
   .feed-widget-empty {
-    color: var(--text-faint);
-    font-size: 13px;
+    color: var(--text-dim);
+    font-size: var(--fs-body);
     padding: 18px 12px;
     text-align: center;
   }
@@ -66,6 +67,7 @@
   <script src="feed_shared.js"></script>
   <script src="js/utils.js"></script>
   <script src="js/feed_detail.js"></script>
+  <script src="js/feed_density.js"></script>
   <script src="js/feed_entry.js"></script>
   <script>
   (function() {

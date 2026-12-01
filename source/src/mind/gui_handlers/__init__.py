@@ -17,3 +17,5 @@ from gui_handlers.identity_graph import IdentityGraphHandlersMixin as IdentityGr
 from gui_handlers.inbox import InboxHandlersMixin as InboxHandlersMixin
 from gui_handlers.beta_feedback import BetaFeedbackHandlersMixin as BetaFeedbackHandlersMixin
 from gui_handlers.privacy import PrivacyHandlersMixin as PrivacyHandlersMixin
+from gui_handlers.body_services import BodyServicesHandlersMixin as BodyServicesHandlersMixin
+from gui_handlers.tool_card import ToolCardHandlersMixin as ToolCardHandlersMixin

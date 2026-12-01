@@ -33,7 +33,7 @@ from koan_contour import (
 from .constants import (
     MODE_REFLECT, MODE_TASK, MODE_REVIEW, MODE_HOUSEKEEP, MODE_AUDIT,
     MODE_REBALANCE, MODE_CONTEXT_PROCESS, MODE_LEARN, MODE_DIGEST,
-    MODE_RESEARCH, MODE_STRATEGY, MODE_RESOURCE_GRAPH_TASK,
+    MODE_RESEARCH, MODE_STRATEGY,
 )
 
 # Legacy `source` → origin mapping (для старых записей).
@@ -99,7 +99,6 @@ def _ensure_origin_contour(item: Dict[str, Any], stack_mode: str) -> bool:
 _STACK_META: Dict[str, Dict[str, str]] = {
     MODE_REFLECT:         {"title": "Размышления",          "icon": "💭"},
     MODE_TASK:            {"title": "Задачи",               "icon": "⚡"},
-    MODE_RESOURCE_GRAPH_TASK: {"title": "Задачи графа ресурсов", "icon": "🕸"},
     MODE_REVIEW:          {"title": "Ревью",                "icon": "🔍"},
     MODE_CONTEXT_PROCESS: {"title": "Обработка контекстов", "icon": "📄"},
     MODE_HOUSEKEEP:       {"title": "Уборка",               "icon": "🧹"},

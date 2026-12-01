@@ -188,6 +188,7 @@ function handleActivitySSE(data) {
   // User request created
   if (t === 'user_request_created') {
     if (typeof userReqMgr !== 'undefined') userReqMgr.load();
+    if (typeof inboxMgr !== 'undefined') inboxMgr.load();
     if (typeof entityMgr !== 'undefined') entityMgr.loadTypes();
     scheduleRefreshFeed(500);
     return;
@@ -199,11 +200,13 @@ function handleActivitySSE(data) {
     return;
   }
 
-  // Thinking / progress (live streaming) — periodic feed refresh
+  // Thinking tokens: satellite only needs a rare feed nudge, not full stream replay.
   if (t === 'reflection_progress' || t === 'reflect_thinking' ||
       t === 'task_thinking' || t === 'housekeep_thinking' ||
       t === 'housekeep_progress' || t === 'review_thinking') {
-    debouncedFeedRefresh(3000);
+    const isSatellite = (typeof window !== 'undefined' &&
+      String(window.location.search || '').includes('profile=satellite'));
+    debouncedFeedRefresh(isSatellite ? 15000 : 3000);
     return;
   }
 
@@ -375,7 +378,9 @@ function handleActivitySSE(data) {
 // ═══════════════════════════════════════════════════
 function connectEvents() {
   if (eventSource) eventSource.close();
-  eventSource = new EventSource('/api/events');
+  // EventSource cannot carry Authorization; on the LAN the session token goes as ?token= (state.js).
+  const _eventsUrl = typeof koanApiUrlWithToken === 'function' ? koanApiUrlWithToken('/api/events') : '/api/events';
+  eventSource = new EventSource(_eventsUrl);
   eventSource.onmessage = (e) => {
     try {
       const evt = JSON.parse(e.data);
@@ -401,17 +406,48 @@ function _toastUiConfig() {
 function showToast(message, level = 'info') {
   const toastCfg = _toastUiConfig();
   const icons = toastCfg.icons || {};
-  const effectiveLevel = level || toastCfg.default_level || 'info';
+  const requestedLevel = level || toastCfg.default_level || 'info';
+  const effectiveLevel = ['info', 'success', 'warning', 'error'].includes(requestedLevel) ? requestedLevel : 'info';
   const container = document.getElementById(toastCfg.target_id || 'toasts');
   if (!container) return;
   const toast = document.createElement('div');
   toast.className = `toast ${effectiveLevel}`;
   toast.setAttribute('role', 'status');
-  toast.innerHTML = `<span class="toast-icon">${icons[effectiveLevel] || icons.info || 'ℹ️'}</span>
-    <span class="toast-message">${esc(message)}</span>
-    <span class="toast-close" onclick="this.parentElement.remove()">${esc(toastCfg.close_icon || '✕')}</span>`;
+  const icon = document.createElement('span');
+  icon.className = 'toast-icon';
+  icon.setAttribute('aria-hidden', 'true');
+  const defaultIcons = {info: 'mark-circle', success: 'mark-dot', warning: 'mark-diamond', error: 'mark-diamond'};
+  const iconName = icons[effectiveLevel] || icons.info || defaultIcons[effectiveLevel];
+  const knownMarks = ['mark-square', 'mark-circle', 'mark-person', 'mark-line', 'mark-device',
+    'mark-settings', 'mark-dot', 'mark-diamond'];
+  if (knownMarks.includes(iconName)) icon.classList.add('mark', iconName);
+  else icon.textContent = String(iconName);
+  const content = document.createElement('div');
+  content.className = 'toast-message';
+  if (effectiveLevel === 'error') {
+    const title = document.createElement('div');
+    title.textContent = toastCfg.error_title || 'Не удалось выполнить действие';
+    const details = document.createElement('details');
+    const summary = document.createElement('summary');
+    summary.textContent = toastCfg.error_details_label || 'Подробности';
+    const raw = document.createElement('div');
+    raw.className = 'toast-detail';
+    raw.textContent = String(message ?? '');
+    details.append(summary, raw);
+    content.append(title, details);
+  } else {
+    content.textContent = String(message ?? '');
+  }
+  const close = document.createElement('button');
+  close.type = 'button';
+  close.className = 'toast-close';
+  close.setAttribute('aria-label', toastCfg.close_label || _dialogUiText('close_label', 'Закрыть'));
+  close.textContent = toastCfg.close_icon || '✕';
+  close.addEventListener('click', () => toast.remove());
+  toast.append(icon, content, close);
   container.appendChild(toast);
-  setTimeout(() => toast.remove(), toastCfg.timeout_ms || 6000);
+  if (effectiveLevel !== 'error') setTimeout(() => toast.remove(), toastCfg.timeout_ms || 6000);
+  return toast;
 }
 
 function showSuggestions(actions) {
@@ -426,7 +462,11 @@ function showSuggestions(actions) {
 }
 
 function showAskUserFallback(data) {
-  // Fallback: ask_user через /api/events (когда нет chat stream)
+  // Fallback: ask_user без действия. tools кладут его в gui_events, и он приходит с
+  // вложенным evt.data (gui_app — legacy-очередь, gui_server — LegacyQueueBridge).
+  // Вопрос действия идёт по шине плоскими полями (to_dict), evt.data не несёт и
+  // пропускается намеренно: его показывает поток чата (feed_stream.js), второй показ
+  // здесь был бы дублем.
   const messages = document.getElementById('messages');
   if (!data || !data.request_id) return;
   const html = renderAskUser(data.request_id, data.question, data.options, data.default);

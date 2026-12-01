@@ -67,6 +67,10 @@ ACTION_FEED_SOURCES: Dict[str, str] = {
     "task_review":  "task_engine",
 }
 
+# Per-call LLM telemetry in the feed. Declared here so readers that filter it
+# need no literal of their own (test_unified_llm_action_lockdown).
+LLM_TELEMETRY_TYPES = frozenset({"llm_busy", "llm_done"})
+
 
 # ═══════════════════════════════════════════════════════════════════════
 #  Action dataclass

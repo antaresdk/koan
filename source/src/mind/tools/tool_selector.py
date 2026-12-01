@@ -60,6 +60,11 @@ CORE_TOOLS: Set[str] = {
     "koan_status",
 }
 
+# Always in the chat's set, past the cap: the Body's two calls, whose operations are found at run
+# time, so no keyword list can name them (owner's word 2026-10-31: a tool made for the model is the
+# model's without anyone remembering to add it).
+CHAT_ALWAYS: Set[str] = {"body_request", "body_wait"}
+
 # Layer 2: Mode-specific tools
 MODE_TOOLS: Dict[str, Set[str]] = {
     "chat": {
@@ -538,7 +543,8 @@ class ToolSelector:
                mode: str = "",
                max_tools: int = DEFAULT_MAX_TOOLS,
                include_all_entities_and_plugins: bool = False,
-               enforce_minimum: bool = True) -> List[str]:
+               enforce_minimum: bool = True,
+               always: Set[str] = frozenset()) -> List[str]:
         """Select relevant tool names for the given task.
 
         Args:
@@ -553,6 +559,7 @@ class ToolSelector:
             enforce_minimum: keep the legacy "chat" fallback when the
                 selected set is too small. Disable for intentionally compact
                 per-mode slices such as weak-model background agents.
+            always: tools added after the cap, when they exist and are not internal.
 
         Returns:
             List of tool names (for get_ollama_tools filter)
@@ -610,6 +617,9 @@ class ToolSelector:
         result = sorted(selected)
         if len(result) > max_tools:
             result = result[:max_tools]
+        if always:
+            extra = set(always) & existing if existing else set(always)
+            result = sorted(set(result) | self._filter_internal_only_tools(extra))
 
         return result
 

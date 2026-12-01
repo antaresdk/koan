@@ -169,6 +169,11 @@ class DescriptionsMixin:
             # Проекты
             "project_list": "List all projects in projects/ (sources and builds)",
             "project_info": "Project info: files, size, README (name: str)",
+            "project_build": (
+                "Rebuild a base project (eyes, body, resource-graph) of the built Koan from "
+                "build/projects/<name> and make it active after the manifest check (name: str)"
+            ),
+            "project_reset": "Reset a base project of the built Koan to its base build (name: str)",
             # ToolGuard
             "tool_guard_status": "ToolGuard status: disabled tools, error stats, timeouts",
             "tool_guard_reset":  "Reset circuit breaker (tool?: str, all?: bool)",
@@ -259,7 +264,7 @@ class DescriptionsMixin:
             descriptions[f"plugin:{name}"] = f"[PLUGIN] {desc}{args_str}"
         return descriptions
 
-    def get_ollama_tools(self, tool_names: Optional[List[str]] = None) -> List[dict]:
+    def get_ollama_tools(self, tool_names: Optional[List[str]] = None, *, _continuation_client=None) -> List[dict]:
         """Получить JSON Schema инструментов в формате Ollama tools[] для /api/chat.
 
         Включает: встроенные (из tool_schemas.py) + динамические сущности + плагины.
@@ -267,6 +272,11 @@ class DescriptionsMixin:
         Args:
             tool_names: фильтр по именам (None = все зарегистрированные)
         """
+        if _continuation_client is not None:
+            from body_bridge import _bound_schema
+            if tool_names != ['body_request']:
+                raise ValueError('body-bound-tools')
+            return _bound_schema(_continuation_client)
         # Встроенные схемы
         if tool_names:
             tools = _get_ollama_tools_raw(tool_names)
@@ -398,7 +408,7 @@ class DescriptionsMixin:
 
         return tools
 
-    def get_tools_for_prompt(self, allowed_tools: Optional[set] = None) -> str:
+    def get_tools_for_prompt(self, allowed_tools: Optional[set] = None, *, _continuation_client=None) -> str:
         """Compact tool overview for LLM system prompt.
 
         Only: category names with tool lists + active dynamic entities + plugins.
@@ -410,6 +420,12 @@ class DescriptionsMixin:
                 so the system prompt mirrors the schemas actually offered
                 to the LLM. Plugin names use the ``plugin:foo`` form here.
         """
+        if _continuation_client is not None:
+            from body_bridge import _bound_schema
+            if allowed_tools != {'body_request'}:
+                raise ValueError('body-bound-tools')
+            schema = _bound_schema(_continuation_client)
+            return 'TOOLS:\nbody_request: ' + schema[0]['function']['description']
         allowed = set(allowed_tools) if allowed_tools else None
         lines = ["TOOLS:"]
 

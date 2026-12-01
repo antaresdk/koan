@@ -1,3 +1,7 @@
+"""Предварительные проверки перед маршрутизацией задач в LLM или Copilot.
+Класс `PreflightGuards` с методом `check` анализирует состояние для режимов `digest`, `reflect`, `review` и `housekeep`.
+Возвращает объект `PreflightDecision` с действием `allow`, `skip` или `handled`, автоматически одобрив задачи в режиме `review`.
+"""
 from __future__ import annotations
 
 from dataclasses import dataclass

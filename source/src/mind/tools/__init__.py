@@ -18,6 +18,7 @@ import json
 import os
 import sys
 import threading
+import time
 import uuid
 from pathlib import Path
 from typing import Dict, Any, Optional
@@ -30,7 +31,7 @@ from .code_tools import CodeTools
 from .terminal_tools import TerminalTools
 from .os_tools import OsTools
 from .plugin_loader import PluginLoader
-from .constants import BUILTIN_CATEGORIES, LIVE_SIGNAL_KINDS
+from .constants import BUILTIN_CATEGORIES
 from .plugin_tools import PluginToolsMixin
 from .entity_tools import EntityToolsMixin
 from .dispatcher import DispatcherMixin
@@ -43,6 +44,7 @@ from .world_tools_mixin import WorldToolsMixin
 from .tool_selector import ToolSelector
 
 from entity_store import EntityManager
+from core_store_owner import acquire_for_data_root
 from entity_manager_loader import ExternalManagerLoader
 from introspection import KoanIntrospection
 from reflections import KoanReflections
@@ -111,6 +113,15 @@ def _coerce_int_id(raw: Any) -> Optional[int]:
 
 def _is_disabled_channel_key(channel_key: str) -> bool:
     return str(channel_key or "").strip().lower().startswith("max:")
+
+
+class _AskLifecycle(dict):
+    """Private live identity; diagnostics never render its display/answer content."""
+
+    def __repr__(self):
+        return "<ask lifecycle>"
+
+    __str__ = __repr__
 
 
 class ToolsManager(PluginToolsMixin, EntityToolsMixin, DispatcherMixin, DescriptionsMixin,
@@ -217,9 +228,13 @@ class ToolsManager(PluginToolsMixin, EntityToolsMixin, DispatcherMixin, Descript
     # ask_user: pending questions awaiting user response
     _pending_asks: Dict[str, tuple] = {}  # {request_id: (Event, response_list)}
     _pending_ask_entities: Dict[str, int] = {}  # {request_id: user_requests.entry_id}
+    _pending_ask_metadata: Dict[str, dict] = {}
+    _ask_sequences: Dict[object, int] = {}
+    _ask_revisions: Dict[object, int] = {}
     _pending_asks_lock = threading.Lock()
 
-    def __init__(self, workspace: Optional[str] = None):
+    def __init__(self, workspace: Optional[str] = None, *,
+                 base_plugins_dir=None, base_managers_dir=None, own_model_usage=False):
         if workspace:
             self.workspace = workspace
         elif getattr(sys, 'frozen', False):
@@ -247,43 +262,59 @@ class ToolsManager(PluginToolsMixin, EntityToolsMixin, DispatcherMixin, Descript
         # аналогично build/data рядом с build/mind и build/projects.
         data_root_override = os.environ.get("KOAN_DATA_ROOT")
         if data_root_override:
-            self.data_root = str(Path(data_root_override).expanduser().resolve())
+            self.data_root = data_root_override
         elif getattr(sys, 'frozen', False):
             self.data_root = str(self._build_root / "data")
         else:
             self.data_root = str(self._source_root / "data")
-        Path(self.data_root).mkdir(parents=True, exist_ok=True)
+        self._core_store_owner = acquire_for_data_root(self.data_root)
+        self._owned_data_root = self._core_store_owner.data_root
+        self.data_root = self._core_store_owner.compat_data_root
+        if own_model_usage:
+            from token_tracker import token_tracker
+            token_tracker.init(self.data_root)
+            token_tracker.own_hourly_usage()
+            self._model_usage_tracker = token_tracker
+        from body_namespace_runtime import BodyNamespaceOwner
+        self._body_namespace_owner = BodyNamespaceOwner.for_tools(self)
 
-        # Папка проектов — в source/src/projects/ для dev, прежний source path для frozen.
+        # Папка проектов — в source/src/projects/ для dev. Собранный Koan держит свои проекты в
+        # build/projects и не читает папки проекта Koan (ARCH-3437 С5).
+        import instruments_path
         if getattr(sys, 'frozen', False):
-            self.projects_dir = str(Path(self.workspace) / "source" / "src" / "projects")
+            self.projects_dir = str(instruments_path.frozen_projects_dir())
         else:
             self.projects_dir = str(self._source_root / "projects")
         Path(self.projects_dir).mkdir(parents=True, exist_ok=True)
 
         # Папка сборок — билды проектов
-        # Frozen: build/projects/ — рядом с mind/, не затрагивается ребилдом
+        # Frozen: build/instruments/projects/ — отдельно от исходников в build/projects, чтобы
+        # сборка не затёрла исходник; загрузчик плагинов её не читает, ребилд обнуляет её вместе
+        # с build/instruments (ARCH-3437 С5, Q-166 а).
         # Dev: workspace/build/projects/
         if getattr(sys, 'frozen', False):
-            self.build_dir = str(self._build_root / "projects")
+            self.build_dir = str(instruments_path.frozen_project_builds_dir())
         else:
             self.build_dir = str(Path(self.workspace) / "build" / "projects")
         Path(self.build_dir).mkdir(parents=True, exist_ok=True)
 
         self._project_dir: Optional[str] = None  # Текущая папка проекта
 
-        # Папка плагинов — в build/projects/_plugins/, рядом с mind/
-        self.plugins_dir = str(Path(self.build_dir) / "_plugins")
+        # Папка плагинов, созданных самим Koan: build/instruments/created/ (ARCH-3437 С2,
+        # Q-161 а). Базовые плагины PluginLoader берёт из папки инструментов; ребилд
+        # обнуляет build/instruments вместе с созданным.
+        from instruments_path import created_entities_dir, created_instruments_dir
+        self.plugins_dir = str(created_instruments_dir(self.workspace))
         Path(self.plugins_dir).mkdir(parents=True, exist_ok=True)
 
         # Папка конфигов (категории и пр.) — персистентная, в data_root
-        self._config_dir = Path(self.data_root) / "_config"
+        self._config_dir = Path(self._owned_data_root) / "_config"
         self._config_dir.mkdir(parents=True, exist_ok=True)
 
         # Feature flags — persistent boolean switches for gradual migrations
-        self.feature_flags = FeatureFlags(self.data_root)
+        self.feature_flags = FeatureFlags(self._owned_data_root)
         # Phase 1: minimal append-only Operation Ledger + GraphIngress hook.
-        self.resource_operations = ResourceOperationLedger(self.data_root)
+        self.resource_operations = ResourceOperationLedger(self._owned_data_root)
         self.graph_ingress = GraphIngress(trace_writer=self.resource_operations.append_call)
         # Section 2 wiring: graph identity registry + working set + resolver.
         # Best-effort target resolution for bounded_sync tools (file/repo/process).
@@ -318,21 +349,24 @@ class ToolsManager(PluginToolsMixin, EntityToolsMixin, DispatcherMixin, Descript
         self.file = FileTools(self.workspace, projects_dir=self.projects_dir, build_dir=self.build_dir)
         self.code = CodeTools(self.workspace)
         self.terminal = TerminalTools(self.workspace)
-        self.os = OsTools(self.workspace, data_root=self.data_root)
+        self.os = OsTools(self.workspace, data_root=self._owned_data_root)
 
         # Загрузчик плагинов
-        self.plugin_loader = PluginLoader(self.plugins_dir, workspace=self.workspace)
+        self.plugin_loader = PluginLoader(self.plugins_dir, workspace=self.workspace,
+                                          base_plugins_dir=base_plugins_dir)
         self.plugin_loader.scan()
         # Мост Koan — плагины смогут вызывать ограниченный набор инструментов
         self.plugin_loader.set_bridge(self.call, tools_manager=self)
 
-        # Папка внешних менеджеров сущностей — рядом с _plugins/
-        self.managers_dir = str(Path(self.build_dir) / "_managers")
+        # Папка менеджеров сущностей, созданных самим Koan: build/entities/created/
+        self.managers_dir = str(created_entities_dir(self.workspace))
         Path(self.managers_dir).mkdir(parents=True, exist_ok=True)
 
         # Универсальный менеджер сущностей — в data_root
-        entities_dir = str(Path(self.data_root) / "_entities")
+        entities_dir = self._core_store_owner.entities_dir
         self.entity_manager = EntityManager(entities_dir)
+        from event_bus import EventBus
+        self._bind_ask_bus(EventBus.instance())
         # Обратная совместимость
         self.entity_store = self.entity_manager
 
@@ -368,8 +402,8 @@ class ToolsManager(PluginToolsMixin, EntityToolsMixin, DispatcherMixin, Descript
         # AgentExecutor (Stage F3): reusable ReAct loop
         # Uses lazy lambdas — llm_provider and tools are resolved at call time
         self._agent_executor_v2 = AgentExecutorV2(
-            llm_fn=lambda msgs, tools: self._agent_llm_fn(msgs, tools),
-            tool_fn=lambda name, args: self._agent_tool_fn(name, args),
+            llm_fn=lambda msgs, tools, **kwargs: self._agent_llm_fn(msgs, tools, **kwargs),
+            tool_fn=lambda name, args, **kwargs: self._agent_tool_fn(name, args, **kwargs),
             config=AgentConfig(max_steps=20, wall_timeout=600),
         )
 
@@ -437,7 +471,8 @@ class ToolsManager(PluginToolsMixin, EntityToolsMixin, DispatcherMixin, Descript
         )
 
         # Загрузчик внешних менеджеров сущностей
-        self.manager_loader = ExternalManagerLoader(self.managers_dir, workspace=self.workspace)
+        self.manager_loader = ExternalManagerLoader(self.managers_dir, workspace=self.workspace,
+                                                    base_managers_dir=base_managers_dir)
         self.manager_loader.scan()
         # Регистрация типов и хуков в EntityManager
         self.manager_loader.register_types(self.entity_manager)
@@ -448,10 +483,10 @@ class ToolsManager(PluginToolsMixin, EntityToolsMixin, DispatcherMixin, Descript
         self.plugin_loader.set_entity_manager(self.entity_manager)
 
         # Интроспекция: самоанализ, самотестирование, самоулучшение — data_root
-        self.introspection = KoanIntrospection(self.data_root)
+        self.introspection = KoanIntrospection(self._owned_data_root)
 
         # Размышления: фоновая генерация идей при бездействии
-        self.reflections = KoanReflections(self.data_root)
+        self.reflections = KoanReflections(self._owned_data_root)
 
         # Queue references — populated after reflections.wire() via sync_queues()
         self.task_stack = None      # QueueAdapter
@@ -464,7 +499,7 @@ class ToolsManager(PluginToolsMixin, EntityToolsMixin, DispatcherMixin, Descript
         self.introspection.wire(tools=self)
 
         # Лента событий — единый хронологический поток (SQLite primary)
-        self.feed = FeedManager(self.data_root, db=self.entity_manager.db)
+        self.feed = FeedManager(self._owned_data_root, db=self.entity_manager.db)
 
         # Phase 6 slice 6d: now that feed exists, attach it to the
         # channel observation sink so channel_send/channel_read calls
@@ -482,8 +517,8 @@ class ToolsManager(PluginToolsMixin, EntityToolsMixin, DispatcherMixin, Descript
         self.channel_inbound_followup = ChannelInboundFollowupProcessor(
             entity_manager=self.entity_manager,
             channel_store=self.channel_store,
-            route_memory=RouteMemory(Path(self.data_root) / "_route_memory.json"),
-            data_root=self.data_root,
+            route_memory=RouteMemory(Path(self._owned_data_root) / "_route_memory.json"),
+            data_root=self._owned_data_root,
             person_resolver_getter=lambda: getattr(self, "person_resolver", None),
             device_hmac_key_getter=lambda: getattr(self, "device_hmac_key", ""),
         )
@@ -494,7 +529,7 @@ class ToolsManager(PluginToolsMixin, EntityToolsMixin, DispatcherMixin, Descript
         # Подключение режимов идёт постепенно (см. unified_llm_action_pipeline.md).
         from action_runner import ActionRunner
         self.action_runner = ActionRunner(self.entity_manager)
-        log.ok("feed", "ActionRunner готов (llm_actions entity-backed)")
+        log.ok("feed", "ActionRunner готов")
 
         # ChannelProjection (Stage D2): dual-write feed events → koan:self channel
         from channel_projection import ChannelProjection
@@ -503,40 +538,28 @@ class ToolsManager(PluginToolsMixin, EntityToolsMixin, DispatcherMixin, Descript
         log.ok("feed", "ChannelProjection подключён (feed events → koan:self dual-write)")
 
         # Монитор активности пользователя (клавиатура, мышь, окна)
-        self.activity_monitor = KoanActivityMonitor(self.data_root)
+        self.activity_monitor = KoanActivityMonitor(self._owned_data_root)
 
-        # RG-7: подписать активити-монитор на host emitter ресурсного графа.
-        # При смене активного окна ноды device/application/surface на хосте
-        # будут идемпотентно создаваться через тот же путь, что и для satellite.
-        try:
-            from host_resource_emitter import make_host_emitter
-            host_emitter = make_host_emitter(
-                self.entity_manager,
-                log_warn=lambda m: log.warn("activity_monitor", m),
-            )
-            if host_emitter is not None:
-                self.activity_monitor.attach_rg7_emitter(host_emitter)
-                log.ok("activity_monitor", "RG-7 host emitter подключён")
-        except Exception as e:
-            log.warn("activity_monitor", f"RG-7 host emitter init skipped: {e}")
+        from domain_services import DomainServices
+        from autonomy.episode_compressor import make_action_writer
+        from activity.perception import PerceptionAggregator
+        from perception.connector_facts import ConnectorFacts
+        from perception.device_outcomes import DeviceOutcomeLedger
+        self.perception_aggregator = PerceptionAggregator(window_sec=60.0)
+        self.domain_services = DomainServices(
+            aggregator=self.perception_aggregator,
+            connector_reader=ConnectorFacts(self.entity_manager.db).current_context,
+            device_outcome_writer=DeviceOutcomeLedger(self.entity_manager.db).record,
+            wake_handler_durable=True,
+            action_writer=make_action_writer(self.entity_manager),
+            wake_handler=self._accept_wake_request,
+            body_wake_handler=self._accept_body_wake_request,
+        )
 
-        # Autonomy phase 1: in-memory signal_window под feature flag.
-        # Создаём всегда, но подписываем activity_monitor только при включённом
-        # флаге, чтобы по умолчанию hot path остался без изменений.
-        self.signal_window = None
-        try:
-            from feature_flags import ENABLE_SIGNAL_WINDOW
-            from signal_window import SignalWindow
-            if self.feature_flags.get(ENABLE_SIGNAL_WINDOW, default=False):
-                self.signal_window = SignalWindow(
-                    allowed_kinds=set(LIVE_SIGNAL_KINDS),
-                )
-                self.activity_monitor.attach_signal_window(
-                    self.signal_window, device_id="host"
-                )
-                log.ok("activity_monitor", "signal_window подключён (autonomy phase 1)")
-        except Exception as e:
-            log.warn("activity_monitor", f"signal_window init skipped: {e}")
+        # Empty by default: schema, readers and workers require trusted opt-in.
+        self._body_journals = {}
+        self._body_journal_lock = threading.RLock()
+        self._body_journals_stopped = False
 
         # ToolGuard — circuit breaker для защиты от зависших инструментов
         self._init_tool_guard()
@@ -785,6 +808,8 @@ class ToolsManager(PluginToolsMixin, EntityToolsMixin, DispatcherMixin, Descript
             # Проекты
             "project_list": self._project_list,
             "project_info": self._project_info,
+            "project_build": self._project_build,
+            "project_reset": self._project_reset,
 
             # Семантическая память (RAG)
             "memory_recall":     self._memory_recall,
@@ -797,6 +822,8 @@ class ToolsManager(PluginToolsMixin, EntityToolsMixin, DispatcherMixin, Descript
             # Vision / Изображения
             "site_inspect":    self._site_inspect,
             "look":            self._tool_look,
+            "body_request":    self._body_request,
+            "body_wait":       self._body_wait,
 
             # Обучение на ошибках
             "error_stats":     self._error_stats,
@@ -806,7 +833,6 @@ class ToolsManager(PluginToolsMixin, EntityToolsMixin, DispatcherMixin, Descript
             "world_facts_about":      self._world_facts_about,
             "episodes_for_subject":   self._episodes_for_subject,
             "inventory_lookup":       self._inventory_lookup,
-            "signal_window_recent":   self._signal_window_recent,
             "world_fact_record_use":  self._world_fact_record_use,
             "curiosity_propose":      self._curiosity_propose,
         }
@@ -1153,6 +1179,69 @@ class ToolsManager(PluginToolsMixin, EntityToolsMixin, DispatcherMixin, Descript
 
     # ─── Dependency Injection ───
 
+    def _dispatch_call(self, tool_name, model_kwargs, *, trusted_handler_bind=None,
+                       _trusted_synchronous=False, _trusted_body_diagnostics=False):
+        # Reject before DispatcherMixin initializes guard/receipts/telemetry.
+        reserved = {'_body_scope', '_continuation_client', '_body_client', '_body_binding',
+                    '_body_authority', '_body_capability', '_body_request_id', '_body_context_ref',
+                    '_trusted_synchronous', 'trusted_handler_bind', '_trusted_body_diagnostics'}
+        unwrapped = model_kwargs
+        while type(unwrapped) is dict and set(unwrapped) == {'args'}:
+            unwrapped = unwrapped['args']
+        if reserved.intersection(model_kwargs) or (type(unwrapped) is dict and reserved.intersection(unwrapped)):
+            return {'success': False, 'error': 'Reserved Body argument'}
+        return DispatcherMixin._dispatch_call(
+            self, tool_name, model_kwargs, trusted_handler_bind=trusted_handler_bind,
+            _trusted_synchronous=_trusted_synchronous,
+            _trusted_body_diagnostics=_trusted_body_diagnostics)
+
+    def call_body_owned(self, name, args, scope, *, _continuation_client=None):
+        reserved = {'_body_scope', '_continuation_client', '_body_client',
+                    '_body_binding', '_body_authority', '_body_capability',
+                    '_body_request_id', '_body_context_ref'}
+        if _continuation_client is not None:
+            from body_continuation_host import _Client
+            if (type(_continuation_client) is not _Client
+                    or _continuation_client.binding.host.tools is not self):
+                return {"success": False, "error": "Reserved Body argument"}
+            projection = _continuation_client._projection()
+            if type(name) is not str or name != 'body_request':
+                raise ValueError('body-bound-tools')
+            if (type(args) is dict
+                    and all(type(key) is str for key in args)
+                    and reserved.intersection(args)):
+                return {"success": False, "error": "Reserved Body argument"}
+            if (type(args) is not dict
+                    or any(type(key) is not str for key in args)
+                    or set(args) != {'tool', 'op', 'args', 'reason'}
+                    or type(args['args']) is not dict
+                    or any(type(key) is not str for key in args['args'])):
+                raise ValueError('body-bound-invalid-arguments')
+            from body_bridge import _bound_arguments
+            detached = _bound_arguments(args['tool'], args['op'], args['args'],
+                                        args['reason'], projection=projection)
+            args = {'tool': 'eyes', 'op': 'find', 'args': detached,
+                    'reason': args['reason']}
+        elif reserved.intersection(args):
+            return {"success": False, "error": "Reserved Body argument"}
+        if ((scope is None and _continuation_client is None)
+                or name not in {"body_request", "body_wait"}):
+            return self.call(name, **args)
+        def bind(canonical_name, registered_handler):
+            if canonical_name not in {"body_request", "body_wait"}:
+                return registered_handler
+            def invoke(**model_args):
+                if reserved.intersection(model_args):
+                    return {"success": False, "error": "Reserved Body argument"}
+                trusted = {'_body_scope': scope}
+                if canonical_name == 'body_request' and _continuation_client is not None:
+                    trusted['_continuation_client'] = _continuation_client
+                return registered_handler(**model_args, **trusted)
+            return invoke
+        return self._dispatch_call(name, args, trusted_handler_bind=bind,
+                                   _trusted_synchronous=(_continuation_client is not None),
+                                   _trusted_body_diagnostics=(_continuation_client is not None))
+
     def wire(self, *,
              credential_store: Optional[CredentialStoreProtocol] = None,
              resource_connector = None,
@@ -1169,6 +1258,10 @@ class ToolsManager(PluginToolsMixin, EntityToolsMixin, DispatcherMixin, Descript
              instruction_index = None,
              sse_bus = None,
              graph_gateway = None,
+             body_image_delivery = None,
+             body_image_config = None,
+             body_screen_text_delivery = None,
+             body_screen_text_config = None,
              ) -> None:
         """Подключить внешние компоненты через DI (вместо monkey-patching).
 
@@ -1177,6 +1270,18 @@ class ToolsManager(PluginToolsMixin, EntityToolsMixin, DispatcherMixin, Descript
         """
         if sse_bus is not None:
             self._sse_bus = sse_bus
+        if body_screen_text_delivery is not None:
+            from body_screen_text_delivery import ScreenTextDeliveryAuthority
+            if type(body_screen_text_delivery) is not ScreenTextDeliveryAuthority:
+                raise TypeError("screen text authority required")
+            self._body_screen_text_config = body_screen_text_config
+            self._agent_executor_v2._body_screen_text_delivery = body_screen_text_delivery
+        if body_image_delivery is not None:
+            from body_image_delivery import ImageDeliveryAuthority
+            if type(body_image_delivery) is not ImageDeliveryAuthority:
+                raise TypeError("explicit image delivery authority required")
+            self._body_image_config = body_image_config
+            self._agent_executor_v2._body_image_delivery = body_image_delivery
         if credential_store is not None:
             self.credential_store = credential_store
         if resource_connector is not None:
@@ -1274,15 +1379,40 @@ class ToolsManager(PluginToolsMixin, EntityToolsMixin, DispatcherMixin, Descript
     #  Agent executor helpers (lazy resolution)
     # ═══════════════════════════════════════════════════════════════
 
-    def _agent_llm_fn(self, messages, tools):
+    def _agent_llm_fn(self, messages, tools, *, body_image_session=None, body_screen_text_session=None):
         """LLM callable for AgentExecutor — resolved at call time."""
         provider = getattr(self, "llm_provider", None)
         if provider is None:
             raise RuntimeError("LLM provider not wired")
-        return provider.chat(messages, tools=tools)
+        image_attempt = (body_image_session.prepare(provider, getattr(self, "_body_image_config", None), messages)
+                         if body_image_session is not None else None)
+        text_attempt = (body_screen_text_session.prepare(provider, getattr(self, "_body_screen_text_config", None), messages)
+                        if body_screen_text_session is not None else None)
+        if image_attempt is not None and text_attempt is not None:
+            body_image_session.close()
+            body_screen_text_session.close()
+            raise ValueError("private delivery conflict")
+        attempt = text_attempt if text_attempt is not None else image_attempt
+        if attempt is not None:
+            response = attempt.send(tools=tools, stream=False)
+            try:
+                result = response.json()
+                if type(result) is not dict:
+                    raise ValueError("invalid private response")
+                return result
+            except Exception:
+                raise ValueError("local private response unavailable") from None
+            finally:
+                try:
+                    response.close()
+                except Exception:
+                    raise ValueError("local private response unavailable") from None
+        return provider.chat_sync(messages, tools=tools)
 
-    def _agent_tool_fn(self, name, args):
+    def _agent_tool_fn(self, name, args, *, body_image_scope=None):
         """Tool callable for AgentExecutor — resolved at call time."""
+        if body_image_scope is not None and name in {"body_request", "body_wait"}:
+            return self.call_body_owned(name, args, body_image_scope)
         return self.call(name, **(args or {}))
 
     def sync_queues(self):
@@ -1502,6 +1632,58 @@ class ToolsManager(PluginToolsMixin, EntityToolsMixin, DispatcherMixin, Descript
         os.replace(str(tmp), str(cat_file))
 
     # ─── Entity Providers ───
+
+    def _accept_wake_request(self, request):
+        """Durably queue a prepared wake for background context consumption.
+
+        This requests attention; it does not start microphone capture.
+        Only identifiers and confidence enter the queue, never remote text.
+        """
+        from prepared_wake import enqueue_prepared_wake
+        return enqueue_prepared_wake(self.entity_manager,request.meta.message_id,source='wake_request',
+            payload=dict(device_id=request.meta.device_id,observed_at=request.meta.observed_at,confidence=request.confidence))
+
+    def activate_body_journal(self, **binding):
+        """Provision exactly one owner per trusted scope; does not start it."""
+        # The ordinary host has a retained namespace and must use its exact
+        # admission, never raw scope/transport/path arguments.
+        if getattr(self, '_body_namespace_owner', None) is not None:
+            raise ValueError('body journal activation unavailable')
+        from prepared_wake import BodyJournalOwner
+        scope = binding.get('scope')
+        with self._body_journal_lock:
+            if self._body_journals_stopped or scope in self._body_journals:
+                raise ValueError('body journal activation unavailable')
+            owner = BodyJournalOwner(self.entity_manager,self.domain_services,**binding)
+            self._body_journals[scope] = owner
+            return owner
+
+    def _activate_owned_body_journal(self, *, required_revision=None, transition=False):
+        """Explicit host opt-in from the retained ordinary namespace; inert."""
+        from body_journal_binding import open_owned_body_journal
+        with self._body_journal_lock:
+            if self._body_journals_stopped:
+                raise RuntimeError('body-journal-unavailable')
+            owner = open_owned_body_journal(self, required_revision=required_revision, transition=transition)
+            self._body_journals[owner.consumer.scope] = owner
+            return owner
+
+    def stop_body_journals(self, timeout=1.0):
+        """False preserves every shared DB dependency for a later cleanup retry."""
+        with self._body_journal_lock:
+            self._body_journals_stopped = True
+            completed = True
+            for owner in self._body_journals.values():
+                if not owner.stop(timeout):
+                    completed = False
+            return completed
+
+    def _accept_body_wake_request(self, request):
+        from prepared_wake import enqueue_prepared_wake
+        return enqueue_prepared_wake(self.entity_manager,request.meta.message_id,source='body_event',
+            context_ref=request.context_ref,max_pending=64,payload=dict(device_id=request.meta.device_id,
+                observed_at=request.meta.observed_at,event_ref=request.event_ref,request_ref=request.request_ref,
+                scope_ref=request.scope_ref,policy_revision=request.policy_revision))
 
     def register_entity_providers(self, memory=None, context=None, registry=None):
         """Зарегистрировать провайдеры встроенных сущностей."""
@@ -1841,6 +2023,59 @@ class ToolsManager(PluginToolsMixin, EntityToolsMixin, DispatcherMixin, Descript
 
     # ─── ask_user: переспрашивание пользователя ───
 
+    def _bind_ask_bus(self, bus):
+        self._sse_bus = bus
+        self._ask_route = None
+        try:
+            self._ask_route = bus.route_for_store(self.entity_manager.db.path)
+        except Exception:
+            log.warn("ask_user", "ask route unavailable")
+
+    def _ask_scope(self):
+        bus = getattr(self, "_sse_bus", None)
+        route = getattr(self, "_ask_route", None)
+        if bus is None or not bus.valid_route(route):
+            raise ValueError("ask route unavailable")
+        return bus, route
+
+    def ask_user_snapshot(self):
+        _, route = self._ask_scope()
+        with self._pending_asks_lock:
+            pending = []
+            for identity, meta in self._pending_ask_metadata.items():
+                waiter = self._pending_asks.get(identity)
+                if (meta["route"] is route and meta["phase"] == "published"
+                        and waiter is meta["waiter"] and not waiter[0].is_set() and not waiter[1]):
+                    projection = dict(meta["projection"])
+                    projection["options"] = list(projection["options"])
+                    pending.append(projection)
+            pending.sort(key=lambda item: item["open_seq"])
+            return {"event": "ask_user_snapshot", "channel": "user", "version": 2,
+                    "watermark": self._ask_revisions.get(route, 0), "pending": pending}
+
+    def _claim_ask_locked(self, request_id, waiter, meta, state, bus, route, response=""):
+        """Linearization point; caller holds pending lock and has resolved scope."""
+        if (self._pending_asks.get(request_id) is not waiter
+                or self._pending_ask_metadata.get(request_id) is not meta
+                or meta["route"] is not route
+                or meta["phase"] not in ("registering", "published")
+                or (meta["phase"] == "registering" and state != "cancelled")):
+            return False
+        if meta["phase"] == "published":
+            from event_bus import ask_close_projection
+            revision = self._ask_revisions.get(route, 0) + 1
+            projection = ask_close_projection({"event": "ask_user_close", "channel": "user",
+                "action_id": meta["projection"]["action_id"], "version": 1,
+                "request_id": request_id, "state": state, "revision": revision})
+            # Prevalidated; EventBus enqueue cannot fail after partial delivery.
+            bus.emit("ask_user_close", {"version": 1, "request_id": request_id, "state": state},
+                     channel="user", action_id=projection["action_id"], route=route, revision=revision)
+            self._ask_revisions[route] = revision
+        meta["phase"] = state
+        waiter[1].append(response)
+        waiter[0].set()
+        return True
+
     def _ask_user(self, **kwargs):
         """Задать вопрос пользователю и ДОЖДАТЬСЯ ответа.
 
@@ -1861,20 +2096,33 @@ class ToolsManager(PluginToolsMixin, EntityToolsMixin, DispatcherMixin, Descript
         default = kwargs.get("default", "")
         timeout = min(int(kwargs.get("timeout", 300)), 86400)  # max 24h
 
-        request_id = uuid.uuid4().hex[:8]
+        try:
+            bus, route = self._ask_scope()
+        except Exception:
+            log.warn("ask_user", "ask route unavailable")
+            return {"success": False, "error": "Нет активного GUI/чата для ask_user"}
+
+        owner = self.entity_manager
+        request_id = uuid.uuid4().hex
 
         # Создаём Event для блокировки
         event = threading.Event()
         response_box: list = []  # mutable container для ответа
 
         with self._pending_asks_lock:
-            self._pending_asks[request_id] = (event, response_box)
+            while request_id in self._pending_asks:
+                request_id = uuid.uuid4().hex
+            waiter = (event, response_box)
+            self._pending_asks[request_id] = waiter
+            meta = _AskLifecycle(route=route, waiter=waiter, phase="registering",
+                                 entity_manager=owner, row_id=0)
+            self._pending_ask_metadata[request_id] = meta
 
         request_entry_id = 0
         try:
-            if not self.entity_manager.has_type("user_requests"):
+            if not owner.has_type("user_requests"):
                 from queue_adapter import ReviewQueue
-                self.entity_manager.create_type(
+                owner.create_type(
                     type_id=ReviewQueue.USER_REQUESTS_TYPE_ID,
                     title="Запросы к пользователю",
                     description="Очередь вопросов от Koan, ожидающих ответа пользователя",
@@ -1890,7 +2138,7 @@ class ToolsManager(PluginToolsMixin, EntityToolsMixin, DispatcherMixin, Descript
                 )
             if default:
                 context_bits.append(f"default={default}")
-            add_result = self.entity_manager.add_entry(
+            add_result = owner.add_entry(
                 "user_requests",
                 title=question,
                 description=f"[ask_user] {question}",
@@ -1905,47 +2153,51 @@ class ToolsManager(PluginToolsMixin, EntityToolsMixin, DispatcherMixin, Descript
                 },
             )
             request_entry_id = int((add_result.get("entry") or {}).get("id") or 0)
-        except Exception as exc:
-            log.warn("ask_user", f"user_requests add failed: {exc}")
+        except Exception:
+            log.warn("ask_user", "user_requests add failed")
         if request_entry_id:
             with self._pending_asks_lock:
-                self._pending_ask_entities[request_id] = request_entry_id
+                meta["row_id"] = request_entry_id
+                if self._pending_asks.get(request_id) is waiter:
+                    self._pending_ask_entities[request_id] = request_entry_id
 
-        # Данные для SSE
-        ask_data: Dict[str, Any] = {
-            "request_id": request_id,
-            "question": question,
-        }
-        if options:
-            ask_data["options"] = options
+        ask_data = {"request_id": request_id, "question": question, "options": options or []}
         if default:
             ask_data["default"] = default
-
-        # Отправка: SSEBus (chat stream) → gui_events (fallback)
+        if "owner_word_required" in kwargs:
+            ask_data["owner_word_required"] = kwargs["owner_word_required"]
         sent = False
-        if self._sse_bus and self._current_action_id is not None:
-            try:
-                from sse_bus import SSEEvent
-                self._sse_bus.publish(SSEEvent(
-                    event="ask_user",
-                    data=ask_data,
-                    action_id=self._current_action_id,
-                    channel="user",
-                ))
-                sent = True
-            except Exception:
-                pass
-        if not sent and self._gui_events is not None:
-            self._gui_events.put({"event": "ask_user", "data": ask_data})
-            sent = True
+        try:
+            from event_bus import ask_projection
+            with self._pending_asks_lock:
+                if self._pending_asks.get(request_id) is waiter and not event.is_set() and not response_box:
+                    sequence = self._ask_sequences.get(route, 0) + 1
+                    revision = self._ask_revisions.get(route, 0) + 1
+                    projection = ask_projection(ask_data, self._current_action_id, sequence, revision)
+                    bus.emit("ask_user", ask_data, channel="user", action_id=self._current_action_id,
+                             persist=False, route=route, open_seq=sequence, revision=revision)
+                    self._ask_sequences[route] = sequence
+                    self._ask_revisions[route] = revision
+                    self._pending_ask_metadata[request_id].update(phase="published", projection=projection)
+                    sent = True
+        except Exception:
+            log.warn("ask_user", "ask publication unavailable")
 
+        publication_failed = False
         if not sent:
             with self._pending_asks_lock:
-                self._pending_asks.pop(request_id, None)
-                req_entry_id = self._pending_ask_entities.pop(request_id, 0)
+                if meta["phase"] == "registering":
+                    meta["phase"] = "error"
+                    publication_failed = True
+                req_entry_id = 0
+                if publication_failed and self._pending_asks.get(request_id) is waiter:
+                    self._pending_asks.pop(request_id, None)
+                    self._pending_ask_metadata.pop(request_id, None)
+                    req_entry_id = self._pending_ask_entities.pop(request_id, 0)
+        if publication_failed:
             if req_entry_id:
                 try:
-                    self.entity_manager.update_entry(
+                    owner.update_entry(
                         "user_requests", req_entry_id,
                         data={
                             "status": "error",
@@ -1961,18 +2213,37 @@ class ToolsManager(PluginToolsMixin, EntityToolsMixin, DispatcherMixin, Descript
             }
 
         # Блокируемся до ответа пользователя
-        log.action("ask_user", "wait", f"{question[:80]}... (timeout={timeout}s)")
-        answered = event.wait(timeout=timeout)
+        log.action("ask_user", "wait", "waiting for explicit answer")
+        try:
+            event.wait(timeout=timeout)
+            terminal = "timeout"
+        except Exception:
+            log.warn("ask_user", "ask wait failed")
+            terminal = "error"
 
         with self._pending_asks_lock:
-            self._pending_asks.pop(request_id, None)
-            req_entry_id = self._pending_ask_entities.pop(request_id, 0)
+            self._claim_ask_locked(request_id, waiter, meta, terminal, bus, route, default if terminal == "timeout" else "")
+            state = meta["phase"]
+            req_entry_id = 0
+            if self._pending_asks.get(request_id) is waiter:
+                self._pending_asks.pop(request_id, None)
+                self._pending_ask_metadata.pop(request_id, None)
+                req_entry_id = self._pending_ask_entities.pop(request_id, 0)
 
-        if answered and response_box:
-            log.ok("ask_user", f"Ответ получен: {response_box[0][:80]}")
+        if state == "error":
             if req_entry_id:
                 try:
-                    self.entity_manager.update_entry(
+                    owner.update_entry("user_requests", req_entry_id,
+                        data={"status": "error", "closed_reason": "ask unavailable",
+                              "answered_at": time.strftime("%Y-%m-%d %H:%M:%S")})
+                except Exception:
+                    pass
+            return {"success": False, "error": "ask unavailable"}
+        if state in ("answered", "cancelled"):
+            log.ok("ask_user", "Ответ получен")
+            if req_entry_id and state == "answered":
+                try:
+                    owner.update_entry(
                         "user_requests", req_entry_id,
                         data={
                             "status": "answered",
@@ -1985,10 +2256,10 @@ class ToolsManager(PluginToolsMixin, EntityToolsMixin, DispatcherMixin, Descript
                     pass
             return {"success": True, "response": response_box[0]}
         else:
-            log.warn("ask_user", f"Timeout ({timeout}s): {question[:60]}")
+            log.warn("ask_user", "ask timeout")
             if req_entry_id:
                 try:
-                    self.entity_manager.update_entry(
+                    owner.update_entry(
                         "user_requests", req_entry_id,
                         data={
                             "status": "timeout",
@@ -2006,18 +2277,29 @@ class ToolsManager(PluginToolsMixin, EntityToolsMixin, DispatcherMixin, Descript
                 "message": f"Пользователь не ответил за {timeout}с",
             }
 
-    def respond_to_ask(self, request_id: str, response: str) -> bool:
+    def respond_to_ask(self, request_id: str, response: str, *, expected_entry_id=None) -> bool:
         """Вызывается из gui_server при получении ответа от пользователя."""
+        try:
+            bus, route = self._ask_scope()
+        except Exception:
+            return False
         with self._pending_asks_lock:
             entry = self._pending_asks.get(request_id)
-            req_entry_id = self._pending_ask_entities.get(request_id, 0)
-        if entry is None:
-            return False
-        event, response_box = entry
-        response_box.append(response)
+            meta = self._pending_ask_metadata.get(request_id)
+            if entry is None or meta is None or meta["phase"] != "published":
+                return False
+            if expected_entry_id is not None and (
+                type(expected_entry_id) is not int or expected_entry_id <= 0
+                or meta["row_id"] != expected_entry_id
+            ):
+                return False
+            if not self._claim_ask_locked(request_id, entry, meta, "answered", bus, route, response):
+                return False
+            req_entry_id = meta["row_id"]
+            owner = meta["entity_manager"]
         if req_entry_id:
             try:
-                self.entity_manager.update_entry(
+                owner.update_entry(
                     "user_requests", req_entry_id,
                     data={
                         "status": "answered",
@@ -2028,18 +2310,21 @@ class ToolsManager(PluginToolsMixin, EntityToolsMixin, DispatcherMixin, Descript
                 )
             except Exception:
                 pass
-        event.set()
         return True
 
-    @classmethod
-    def cancel_all_asks(cls):
-        """Отменить все ожидающие ask_user (при interrupt/новом чате)."""
-        with cls._pending_asks_lock:
-            for req_id, (event, response_box) in cls._pending_asks.items():
-                if not response_box:
-                    response_box.append("")
-                event.set()
-            cls._pending_asks.clear()
+    def cancel_all_asks(self):
+        """Claim only this store's nonterminal waiters; cancellation is success/empty."""
+        try:
+            bus, route = self._ask_scope()
+        except Exception:
+            return
+        with self._pending_asks_lock:
+            for identity, meta in list(self._pending_ask_metadata.items()):
+                waiter = self._pending_asks.get(identity)
+                if waiter is not None and self._claim_ask_locked(identity, waiter, meta, "cancelled", bus, route):
+                    self._pending_asks.pop(identity, None)
+                    self._pending_ask_entities.pop(identity, None)
+                    self._pending_ask_metadata.pop(identity, None)
 
     # ─── Мониторинг активности пользователя ───
 
@@ -2239,7 +2524,7 @@ class ToolsManager(PluginToolsMixin, EntityToolsMixin, DispatcherMixin, Descript
         ts = self.task_stack
         rs = self.review_stack
         if ts:
-            result["pending_tasks"] = ts.count_pending()
+            result["pending_tasks"] = getattr(ts, "count_pending", lambda: getattr(ts, "pending", 0))()
         if rs:
             result["pending_reviews"] = getattr(rs, "count_pending", lambda: 0)()
 
@@ -2311,4 +2596,3 @@ class ToolsManager(PluginToolsMixin, EntityToolsMixin, DispatcherMixin, Descript
             "modes": modes,
             "queue_order": sm._queue_order,
         }
-

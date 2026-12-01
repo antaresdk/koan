@@ -5,7 +5,7 @@ You can create entire data management subsystems:
 2. manager_create(type, title) — external manager with hooks (on_add/on_update/on_delete) and custom tools
 3. Plugins access data via bridge: koan.call('{type}_add', data={...})
 
-Entity data SURVIVES rebuilds — stored in data/_entities/.
+Entity data SURVIVES rebuilds — stored in the canonical `koan.db` under the configured data root.
 PRIORITY: check plugin_list/entity_type_list first — what you need may ALREADY EXIST. Improve existing instead of duplicating.
 
 LANGUAGE RULE — ENGLISH ONLY:
@@ -37,5 +37,6 @@ When saving credentials with credential_save:
 AUTONOMY ENTITY RULES:
 
 - Autonomy phase 1 introduces `inventory_item`, `episode`, `world_fact`, and `curiosity_candidate` as long-lived entity types.
-- Raw signals are NOT entities: they live only in `signal_window` (in-memory ring buffer) and must not be persisted through generic entity CRUD.
-- Persist only compressed or derived autonomy knowledge: inventory snapshots, episodes, world facts, and curiosity frontier entries.
+- Raw capture is owned by independent capture/recognition workers and must not be persisted through generic entity CRUD.
+- Main Koan reads bounded current operational state through `world_context_for` and canonical knowledge through the dedicated readers. Only validated prepared observations and explicit connector facts use their canonical import paths; never invent resources, actors or causality from raw metadata.
+- Persist derived autonomy knowledge through its designated paths: inventory snapshots, episodes, world facts, and curiosity frontier entries.

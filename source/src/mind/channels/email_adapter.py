@@ -227,6 +227,7 @@ class EmailAdapter(ChannelAdapterMixin):
         self.account = account.strip().lower()
         self._vault = credential_vault
         self._server = resolve_server(self.account, server)
+        self._graph_preset = server is None
         self._imap_factory = imap_factory
         self._smtp_factory = smtp_factory
         self.default_folder = default_folder
@@ -235,6 +236,14 @@ class EmailAdapter(ChannelAdapterMixin):
         self._authenticated: bool = False
 
     # ─── channel metadata ─────────────────────
+
+    def graph_service_id(self) -> Optional[str]:
+        """Public preset endpoint only; custom configurations have no graph identity."""
+        from channel_graph_source import SERVICES
+        preset = resolve_server(self.account)
+        if self._graph_preset and preset is not None and self._server == preset and preset.imap_host in SERVICES:
+            return preset.imap_host
+        return None
 
     @property
     def channel_key(self) -> str:
@@ -262,28 +271,39 @@ class EmailAdapter(ChannelAdapterMixin):
         """Merge explicitly passed creds with vault lookup.
 
         Lookup order:
-        1. Exact match by email address (e.g. "user@mail.ru")
+        1. Exact match by email address (e.g. "<address@mail.ru>")
         2. Domain-based match (e.g. "mail.ru") — covers the common case
            where credentials are stored by provider domain rather than
            by full email address.
         """
         creds: Dict[str, Any] = {}
+        has_password = False
         if self._vault is not None and hasattr(self._vault, "get"):
             try:
                 got = self._vault.get(self.account)
                 if got.get("success"):
                     creds["username"] = got.get("username") or self.account
-                    creds["password"] = got.get("password", "")
+                    has_password = bool(got.get("has_password"))
+                    if has_password and hasattr(self._vault, "resolve_ref"):
+                        creds["password"] = self._vault.resolve_ref(self.account)
+                    else:
+                        creds["password"] = got.get("password", "")
             except Exception:  # noqa: BLE001 — vault is best-effort
                 pass
-            # Fallback: domain-based lookup (e.g. look for "mail.ru")
-            if not creds.get("password") and "@" in self.account:
+            # Fallback: domain-based lookup (e.g. look for "mail.ru").
+            # Условие — has_password из get() (T-1092), а не "not password":
+            # get() больше не отдаёт значение, и "not password" было бы
+            # истинно ВСЕГДА, уводя точное совпадение в чужой домен.
+            if not has_password and not creds.get("password") and "@" in self.account:
                 domain = self.account.split("@", 1)[1]
                 try:
                     got = self._vault.get(domain)
                     if got.get("success"):
                         creds["username"] = got.get("username") or self.account
-                        creds["password"] = got.get("password", "")
+                        if got.get("has_password") and hasattr(self._vault, "resolve_ref"):
+                            creds["password"] = self._vault.resolve_ref(domain)
+                        else:
+                            creds["password"] = got.get("password", "")
                 except Exception:  # noqa: BLE001
                     pass
         if explicit:

@@ -6,9 +6,14 @@ Koan GUI Server — Веб-интерфейс для сознания Koan.
 """
 
 import collections
+from contextlib import contextmanager
 import hashlib
+import hmac
 import json
+import os
 import queue
+import re
+import secrets
 import sys
 import threading
 import time
@@ -17,6 +22,21 @@ from http.server import HTTPServer, BaseHTTPRequestHandler
 from socketserver import ThreadingMixIn
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
+
+if __name__ == "__main__":
+    import argparse
+    parser = argparse.ArgumentParser(description="Koan GUI Server")
+    parser.add_argument("--port", type=int, default=3000, help="Port (default: 3000)")
+    parser.add_argument("--no-browser", action="store_true", help="Don't open browser")
+    parser.add_argument("--allow-lan", action="store_true",
+                        help="Listen on 0.0.0.0 with a session token (default: 127.0.0.1 only)")
+    parser.add_argument("--managed-body-images", action="store_true",
+                        help="Request managed images (requires provisioned runtime)")
+    args = parser.parse_args()
+    from single_instance import require_single_instance
+
+    require_single_instance()
+
 
 from api.consciousness import KoanConsciousness
 from context_processor import ContextStore
@@ -28,12 +48,16 @@ from channel_delivery_recovery import (
     route_explanation_for_delivery,
 )
 from logger import log, _safe_print
+# I17: замок захвата отправки общий с рантаймом, создающим запросы (повтор просьбы).
+from mvp_runtime import SEND_CLAIM_LOCK as _MVP_SEND_CLAIM_LOCK
 from priority_queue import Priority, KoanPriorityQueue
 from sse_bus import SSEBus
+from event_bus import LegacyQueueBridge, ask_projection, ask_close_projection, SubscriptionOverflow, _project_telemetry
 from presence_bus import PresenceBus
 from task_visibility import is_resource_recheck_feed_entry, normalize_task_for_visibility
 from executor import UnifiedExecutor
 from beta_feedback import BETA_FEEDBACK_BATCH_INTERVAL_SECONDS, BetaFeedbackBatcher
+from gui_handlers.calibration import CalibrationHandlersMixin
 from gui_handlers import (
     InboxHandlersMixin,
     MonitoringHandlersMixin,
@@ -47,11 +71,13 @@ from gui_handlers import (
     IdentityGraphHandlersMixin,
     BetaFeedbackHandlersMixin,
     PrivacyHandlersMixin,
+    BodyServicesHandlersMixin,
+    ToolCardHandlersMixin,
 )
 
 
 def _run_digest_sync(mind) -> dict:
-    """Запуск дайджеста синхронно (ранее agent_service.run_digest_sync)."""
+    """Запуск дайджеста синхронно (заменил run_digest_sync из agent_service.py, удалённого в b756829)."""
     refl = getattr(mind.tools, 'reflections', None)
     if not refl:
         return {"error": "reflections engine not available"}
@@ -103,6 +129,10 @@ def _beta_feedback_interval_seconds(mind) -> float:
 
 
 def _beta_feedback_relay_config(mind) -> dict:
+    """`access_token` — секрет (T-1092): публичный `get()` его прячет в
+    `extra_hidden_keys`. Если `extra` из `get()` уже несёт токен (старое
+    хранилище / тестовый дубль) — берём как есть; иначе достаём приватным
+    `resolve_extra`, методом хранилища, мимо диспетчера."""
     credential_store = getattr(mind, "credential_store", None)
     if credential_store is None or not hasattr(credential_store, "get"):
         return {}
@@ -120,6 +150,15 @@ def _beta_feedback_relay_config(mind) -> dict:
             return {}
     if not isinstance(extra, dict):
         return {}
+    if not extra.get("access_token"):
+        resolver = getattr(credential_store, "resolve_extra", None)
+        if callable(resolver):
+            try:
+                full_extra = resolver(result.get("credential_ref") or "sangha_relay")
+            except Exception:
+                full_extra = None
+            if isinstance(full_extra, dict) and full_extra.get("access_token"):
+                extra = full_extra
     return {
         "relay_url": str(extra.get("relay_url") or ""),
         "access_token": str(extra.get("access_token") or ""),
@@ -252,9 +291,6 @@ def _mvp_send_idempotency_key(action: dict, target_ref: str) -> str:
     return hashlib.sha256(f"{target_ref}\n{text}\n{revision}".encode("utf-8")).hexdigest()[:16]
 
 
-_MVP_SEND_DRAFT_TTL_SECONDS = 60 * 60
-
-
 def _mvp_parse_timestamp(value) -> float:
     if value in (None, ""):
         return 0.0
@@ -307,36 +343,6 @@ def _mvp_send_terminal_status(entry_data: dict) -> bool:
         return False
     delivery_status = str(delivery.get("status") or "").strip()
     return delivery_status in {"sent", "verified"} or (delivery.get("success") is True and bool(delivery.get("message_id")))
-
-
-def _mvp_send_draft_staleness(entry_data: dict, *, now: float | None = None) -> dict:
-    if _mvp_send_terminal_status(entry_data):
-        return {"stale": False}
-    active = _mvp_active_send_revision(entry_data)
-    created_at = _mvp_parse_timestamp(active.get("created_at") or entry_data.get("draft_created_at"))
-    if created_at <= 0:
-        return {"stale": False}
-    refreshed_at = _mvp_parse_timestamp(entry_data.get("target_refreshed_at"))
-    reference = max(created_at, refreshed_at)
-    current = float(now if now is not None else time.time())
-    age_seconds = max(0.0, current - reference)
-    if age_seconds <= _MVP_SEND_DRAFT_TTL_SECONDS:
-        return {
-            "stale": False,
-            "age_seconds": age_seconds,
-            "ttl_seconds": _MVP_SEND_DRAFT_TTL_SECONDS,
-            "created_at": created_at,
-            "target_refreshed_at": refreshed_at,
-        }
-    return {
-        "stale": True,
-        "status": "refresh_required",
-        "reason": "Draft is older than 1 hour; refresh target before sending.",
-        "age_seconds": age_seconds,
-        "ttl_seconds": _MVP_SEND_DRAFT_TTL_SECONDS,
-        "created_at": created_at,
-        "target_refreshed_at": refreshed_at,
-    }
 
 
 def _mvp_edit_send_draft(entry_data: dict, *, text: str, attachments: list | None = None) -> dict:
@@ -783,6 +789,319 @@ def _mvp_register_inbound_followup(mind, request_id: int, entry_data: dict, deli
         return
 
 
+# I17: захват отправки. Статус ``sending`` пишется в user_requests ДО вызова
+# транспорта под общим замком; второй «Принять» на тот же запрос получает отказ.
+# Замок держится только на чтение-проверку-запись, не на время отправки.
+# Замок (``_MVP_SEND_CLAIM_LOCK``) — ``mvp_runtime.SEND_CLAIM_LOCK``: повтор той же
+# просьбы ассистенту освежает запрос под ним же и захват не снимает.
+# Захват, переживший процесс (падение посреди отправки), не держит черновик вечно.
+_MVP_SEND_CLAIM_TTL_SECONDS = 10 * 60
+_MVP_SEND_IN_FLIGHT_ERROR = "Сообщение уже отправляется, дождитесь результата."
+_MVP_SEND_EMPTY_DRAFT_ERROR = "Текст черновика пуст: впишите сообщение или отклоните черновик."
+
+
+def _mvp_draft_text_norm(value) -> str:
+    return str(value or "").replace("\r\n", "\n").strip()
+
+
+def _mvp_send_in_flight(entry_data: dict, *, now: float | None = None) -> bool:
+    if str((entry_data or {}).get("approval_status") or "").strip() != "sending":
+        return False
+    started = _mvp_parse_timestamp((entry_data or {}).get("sending_started_at"))
+    if started <= 0:
+        return True
+    current = float(now if now is not None else time.time())
+    return current - started < _MVP_SEND_CLAIM_TTL_SECONDS
+
+
+def _mvp_field_edit_text(entry_data: dict, *, decision: str, draft_text: str) -> str:
+    """Текст поля черновика, если «Принять» пришло с правкой; иначе пусто.
+
+    Источник правки — только явное поле черновика ``draft_text`` (его шлёт
+    карточка черновика «Входящих»). ``response`` сюда не приходит никогда: в
+    панели «Запросы» это заметка ассистенту, и получателю она не уходит.
+    Правкой считается только решение ``approve`` с текстом, отличным от
+    активной ревизии. У черновика без текста правки нет.
+    """
+    if str(decision or "").strip().lower() not in {"approve", "approved", "send"}:
+        return ""
+    field = _mvp_draft_text_norm(draft_text)
+    if not field or _mvp_send_terminal_status(entry_data):
+        return ""
+    action = entry_data.get("approval_action") if isinstance(entry_data.get("approval_action"), dict) else {}
+    active = _mvp_active_send_revision(entry_data)
+    current = _mvp_draft_text_norm(active.get("text") or action.get("text"))
+    if not current or field == current:
+        return ""
+    return field
+
+
+_MVP_SEND_OUTCOME_UNKNOWN_ERROR = (
+    "Исход прошлой отправки неизвестен: возможно, сообщение уже ушло. "
+    "Проверьте канал и подтвердите повторную отправку."
+)
+# Сообщение в канале с тем же текстом — доказательство прерванной отправки,
+# только если оно не старше захвата (с запасом на расхождение часов).
+_MVP_STALE_PROBE_SLACK_SECONDS = 60
+
+
+def _mvp_claim_send_approval(
+    entity_manager,
+    request_id: int,
+    entry_data: dict,
+    *,
+    decision: str,
+    draft_text: str,
+    confirm_resend: bool = False,
+) -> tuple[dict, str, dict]:
+    """Захватить запрос под отправку: (данные с ``sending``, отказ, пометки).
+
+    Под замком перечитывает запись и пишет ``approval_status=sending`` до вызова
+    транспорта. Отказ (второй «Принять», пока отправка идёт; неизвестный исход
+    прошлой отправки без подтверждения человека) — непустая строка. Правка
+    ``draft_text`` становится новой ревизией (edit и approve одним действием).
+
+    Захват старше срока (процесс упал посреди отправки) не снимается молча:
+    запись перезахватывается, а пометка ``stale_claim`` велит вызывающему
+    сверить историю канала до новой отправки (``_mvp_resolve_stale_send_claim``).
+    """
+    with _MVP_SEND_CLAIM_LOCK:
+        data = _mvp_read_request_data(entity_manager, request_id, entry_data)
+        if _mvp_send_in_flight(data):
+            return {}, _MVP_SEND_IN_FLIGHT_ERROR, {"approval_status": "sending"}
+        if _mvp_request_closed_by_decision(data):
+            # Отказ, «Игнорировать», «В задачу»: «Принять» из старой карточки не шлёт.
+            return {}, _MVP_SEND_DECIDED_ERROR, {"approval_status": str(data.get("approval_status") or "")}
+        marks: dict = {}
+        if str(data.get("approval_status") or "").strip() == "sending":
+            marks = {"stale_claim": True, "stale_started_at": _mvp_parse_timestamp(data.get("sending_started_at"))}
+        elif data.get("delivery_outcome_unknown"):
+            if not confirm_resend:
+                return {}, _MVP_SEND_OUTCOME_UNKNOWN_ERROR, {"confirm_resend_required": True}
+            # update_entry сливает data: ключ снимается значением, а не удалением.
+            data["delivery_outcome_unknown"] = False
+        if not marks:
+            edit_text = _mvp_field_edit_text(data, decision=decision, draft_text=draft_text)
+            if edit_text:
+                data = _mvp_edit_send_draft(data, text=edit_text)
+        claimed = {**data, "approval_status": "sending", "sending_started_at": time.time()}
+        if entity_manager is not None:
+            entity_manager.update_entry("user_requests", int(request_id), data=claimed)
+        return claimed, "", marks
+
+
+def _mvp_read_request_data(entity_manager, request_id: int, fallback: dict | None = None) -> dict:
+    data = dict(fallback or {})
+    if entity_manager is not None:
+        fresh = entity_manager.get_entry("user_requests", int(request_id))
+        fresh_data = ((fresh or {}).get("entry") or {}).get("data")
+        if isinstance(fresh_data, dict):
+            data = dict(fresh_data)
+    return data
+
+
+# Решения, закрывающие запрос отправки без отправки: после них «Принять» и
+# правка из старой карточки не отправляют и не открывают запрос заново.
+_MVP_CLOSING_DECISIONS = frozenset({"reject", "ignore_thread", "convert_to_task"})
+_MVP_CLOSING_APPROVAL_STATUSES = frozenset({"rejected", "ignored"})
+_MVP_SEND_DECIDED_ERROR = "По запросу уже принято решение без отправки: отправлять нечего."
+
+
+def _mvp_request_closed_by_decision(entry_data: dict) -> bool:
+    data = entry_data or {}
+    if str(data.get("approval_status") or "").strip() in _MVP_CLOSING_APPROVAL_STATUSES:
+        return True
+    return str(data.get("decision") or "").strip().lower() in _MVP_CLOSING_DECISIONS
+
+
+def _mvp_guarded_request_action(entity_manager, request_id: int, act, *, allow_decided: bool = True):
+    """Действие над запросом отправки под замком захвата: (итог ``act``, отказ).
+
+    Любое действие, меняющее решение или статус запроса (правка, обновление
+    цели, отказ, «В задачу», «Игнорировать»), читает свежую запись под тем же
+    замком, что и захват «Принять», и отказывает, пока отправка идёт
+    (``_mvp_send_in_flight``): иначе оно снимает захват (второй «Принять» шлёт
+    второе сообщение) или закрывает запрос при ушедшем сообщении.
+    ``allow_decided=False`` — ещё и отказ по запросу, закрытому решением без
+    отправки (``_mvp_request_closed_by_decision``).
+    """
+    with _MVP_SEND_CLAIM_LOCK:
+        data = _mvp_read_request_data(entity_manager, request_id)
+        if _mvp_send_in_flight(data):
+            return None, _MVP_SEND_IN_FLIGHT_ERROR
+        if not allow_decided and _mvp_request_closed_by_decision(data):
+            return None, _MVP_SEND_DECIDED_ERROR
+        return act(data), ""
+
+
+def _mvp_update_unless_sending(
+    entity_manager, request_id: int, change, *, allow_decided: bool = True,
+) -> tuple[dict, str]:
+    """Правка, обновление цели или отказ — под замком захвата: (запись, отказ).
+
+    ``change`` строит новую запись из свежей; исключение ``change``
+    пробрасывается, запись не трогается. Несостоявшаяся запись — ``ValueError``.
+    """
+    def write(data: dict) -> dict:
+        updated = change(data)
+        written = entity_manager.update_entry("user_requests", int(request_id), data=updated)
+        if isinstance(written, dict) and written.get("success") is False:
+            raise ValueError(str(written.get("error") or "user request update failed"))
+        return updated
+
+    updated, refusal = _mvp_guarded_request_action(
+        entity_manager, request_id, write, allow_decided=allow_decided,
+    )
+    return (updated or {}), refusal
+
+
+def _mvp_edit_draft_marking_stale_claim(data: dict, *, text: str, attachments: list | None) -> dict:
+    stale_claim = str(data.get("approval_status") or "").strip() == "sending"
+    updated = _mvp_edit_send_draft(data, text=text, attachments=attachments)
+    if stale_claim:
+        # Захват истёк, а исход той отправки неизвестен: новая ревизия уйдёт
+        # только после подтверждения человека (как повтор после сбоя).
+        updated["delivery_outcome_unknown"] = True
+    return updated
+
+
+def _mvp_max_revision_index(entry_data: dict) -> int:
+    indexes = [-1]
+    for item in (entry_data or {}).get("revisions") or []:
+        if not isinstance(item, dict):
+            continue
+        try:
+            indexes.append(int(item.get("index", -1)))
+        except (TypeError, ValueError):
+            continue
+    return max(indexes)
+
+
+def _mvp_record_send_outcome(entity_manager, request_id: int, claimed: dict, outcome: dict) -> bool:
+    """Записать итог отправки захваченной ревизии, не затирая то, что пришло позже.
+
+    True — итог записан как итог запроса. False — после захвата появилась новая
+    ревизия (правка после истёкшего захвата): она остаётся активной, а итог
+    ушедшей ревизии ложится в ``previous_delivery``.
+    """
+    with _MVP_SEND_CLAIM_LOCK:
+        fresh = _mvp_read_request_data(entity_manager, request_id, claimed)
+        if _mvp_max_revision_index(fresh) > _mvp_max_revision_index(claimed):
+            previous = {
+                "revision_index": _mvp_active_send_revision(claimed).get("index"),
+                "approval_status": outcome.get("approval_status", ""),
+                "delivery_result": outcome.get("delivery_result") or {},
+                "error": outcome.get("error", ""),
+                "recorded_at": _mvp_approval_now_iso(),
+            }
+            entity_manager.update_entry("user_requests", int(request_id), data={**fresh, "previous_delivery": previous})
+            return False
+        entity_manager.update_entry("user_requests", int(request_id), data={**claimed, **outcome})
+        return True
+
+
+def _mvp_message_time(message: dict) -> float:
+    """Время сообщения из прочитанной истории канала (UTC, секунды) или 0."""
+    from datetime import datetime
+
+    for key in ("timestamp", "date", "sent_at", "created_at", "ts", "time"):
+        value = message.get(key)
+        if value in (None, "") or isinstance(value, bool):
+            continue
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            try:
+                parsed = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
+            except ValueError:
+                continue
+            if parsed.tzinfo is None:
+                continue
+            return parsed.timestamp()
+        return number / 1000.0 if number > 1e12 else number
+    return 0.0
+
+
+def _mvp_probe_stale_send(mind, entry_data: dict, *, started_at: float) -> dict:
+    """Ушло ли сообщение прерванной отправки: ищет текст ревизии в истории канала.
+
+    Доказательство — сообщение с тем же текстом и временем не раньше захвата.
+    То же сообщение без времени или старше захвата — не доказательство: такое
+    «Ок» могло уйти раньше другим запросом.
+    """
+    action = entry_data.get("approval_action") if isinstance(entry_data.get("approval_action"), dict) else {}
+    channel = str(action.get("channel") or "").strip()
+    channel_id = str(action.get("channel_id") or "").strip()
+    text = str(_mvp_active_send_revision(entry_data).get("text") or action.get("text") or "").strip()
+    tools = getattr(mind, "tools", None)
+    ensure_transport = getattr(tools, "_ensure_channel_transport", None)
+    if channel and callable(ensure_transport):
+        try:
+            ensure_transport(channel)
+        except Exception:
+            pass
+    read = getattr(getattr(tools, "channel_router", None), "read", None)
+    if not channel or not text or not callable(read):
+        return {"verified": False, "reason": "channel read is unavailable"}
+    try:
+        result = read(channel=channel, channel_id=_mvp_resolve_channel_id(mind, action, channel_id), limit=20)
+    except Exception as exc:
+        return {"verified": False, "reason": str(exc)}
+    if not isinstance(result, dict) or not result.get("success"):
+        return {"verified": False, "reason": str((result or {}).get("error") or "channel read failed")}
+    for message in result.get("messages") or []:
+        if not isinstance(message, dict) or not _mvp_message_matches(message, message_id="", text=text):
+            continue
+        sent = _mvp_message_time(message)
+        if started_at > 0 and sent >= started_at - _MVP_STALE_PROBE_SLACK_SECONDS:
+            matched_id = message.get("message_id") or message.get("id") or message.get("external_id") or ""
+            return {
+                "verified": True,
+                "matched_message_id": str(matched_id),
+                "matched_at": _mvp_approval_now_iso(),
+                "matched_by": "text_after_interrupted_send",
+            }
+    return {"verified": False, "reason": "interrupted send not found in channel history"}
+
+
+def _mvp_resolve_stale_send_claim(mind, request_id: int, entry_data: dict, *, started_at: float) -> dict:
+    """Исход прерванной отправки: нашлась в канале — ``verified`` без отправки;
+    иначе — ``send_failed`` с ``confirm_resend_required``: повтор только по
+    подтверждению человека."""
+    action = entry_data.get("approval_action") if isinstance(entry_data.get("approval_action"), dict) else {}
+    channel = str(action.get("channel") or "").strip()
+    target_ref = _mvp_send_target_ref(action, channel, str(action.get("channel_id") or "").strip())
+    idempotency_key = str(entry_data.get("idempotency_key") or _mvp_send_idempotency_key(action, target_ref))
+    verification = _mvp_probe_stale_send(mind, entry_data, started_at=started_at)
+    if verification.get("verified"):
+        delivery_result = _mvp_delivery_result(
+            {"success": True, "message_id": verification.get("matched_message_id") or "", "channel": channel},
+            status="verified",
+            channel=channel,
+            target_ref=target_ref,
+            verified_at=str(verification.get("matched_at") or ""),
+            idempotency_key=idempotency_key,
+            verification=verification,
+        )
+        _project_mvp_send_state(mind, request_id, entry_data, status="verified", delivery_result=delivery_result)
+        _mvp_register_inbound_followup(mind, request_id, entry_data, delivery_result)
+        return {
+            "success": True,
+            "approval_status": "verified",
+            "delivery_result": delivery_result,
+            "error": "",
+            "idempotent": True,
+        }
+    _project_mvp_send_state(mind, request_id, entry_data, status="send_failed", error=_MVP_SEND_OUTCOME_UNKNOWN_ERROR)
+    return {
+        "success": False,
+        "approval_status": "send_failed",
+        "confirm_resend_required": True,
+        "verification": verification,
+        "error": _MVP_SEND_OUTCOME_UNKNOWN_ERROR,
+    }
+
+
 def _execute_mvp_send_approval(mind, request_id: int, entry_data: dict) -> dict:
     action = entry_data.get("approval_action") if isinstance(entry_data, dict) else None
     if not isinstance(action, dict):
@@ -794,22 +1113,6 @@ def _execute_mvp_send_approval(mind, request_id: int, entry_data: dict) -> dict:
             error="approval_action is missing",
         )
         return {"success": False, "approval_status": "send_failed", "delivery_result": delivery_result, "error": delivery_result.get("error", "send failed")}
-
-    staleness = _mvp_send_draft_staleness(entry_data)
-    if staleness.get("stale"):
-        _project_mvp_send_state(
-            mind,
-            request_id,
-            entry_data,
-            status="expired",
-            error=str(staleness.get("reason") or "Draft requires target refresh before sending."),
-        )
-        return {
-            "success": False,
-            "approval_status": "refresh_required",
-            "error": str(staleness.get("reason") or "Draft requires target refresh before sending."),
-            "draft_staleness": staleness,
-        }
 
     channel = str(action.get("channel") or "").strip()
     channel_id = str(action.get("channel_id") or "").strip()
@@ -928,6 +1231,11 @@ def _execute_mvp_send_approval(mind, request_id: int, entry_data: dict) -> dict:
     reply_to = str(action.get("reply_to") or "").strip()
     if reply_to:
         send_kwargs["reply_to"] = reply_to
+    # I17 «ровно один раз»: ключ доходит до роутера и транспорта. Ключ ревизии
+    # (адресат, текст, номер) одинаков у разных запросов с одним текстом одному
+    # адресату — роутеру он уходит ограниченным запросом, иначе второе «Ок»
+    # не уйдёт, а получит результат первого.
+    send_kwargs["idempotency_key"] = f"{int(request_id)}:{idempotency_key}"
     result = send(**send_kwargs)
     if not isinstance(result, dict):
         result = {"success": bool(result), "result": result}
@@ -1446,6 +1754,86 @@ class ThreadedHTTPServer(ThreadingMixIn, HTTPServer):
     allow_reuse_address = True
 
 
+# ── Сетевая граница GUI (ARCH-1533, T-1538) ──
+#
+# По умолчанию сервер слушает только петлю. LAN-доступ включается явно
+# (`--allow-lan` либо `KOAN_GUI_ALLOW_LAN=1`) и защищён токеном сессии,
+# который минтится на процесс, печатается один раз в консоль и в log.* не пишется.
+
+_LOOPBACK = frozenset({"127.0.0.1", "::1"})
+_TOKEN_QUERY_RE = re.compile(r"(?i)(token=)[^&\s]*")
+
+
+def _allow_lan_enabled(flag: bool = False) -> bool:
+    """Логическое ИЛИ CLI-флага и переменной окружения KOAN_GUI_ALLOW_LAN=1."""
+    return bool(flag) or os.environ.get("KOAN_GUI_ALLOW_LAN", "") == "1"
+
+
+def _gui_bind_host(allow_lan: bool) -> str:
+    """Хост бинда — ровно бинарный выбор, сырой --host не заводится намеренно."""
+    return "0.0.0.0" if allow_lan else "127.0.0.1"
+
+
+def _mint_session_token(allow_lan: bool):
+    """Токен сессии для LAN-доступа; без allow_lan токена нет — подключиться неоткуда."""
+    return secrets.token_urlsafe(32) if allow_lan else None
+
+
+def _redact_token(text: str) -> str:
+    """Скрыть значение token=... в строке запроса перед записью в лог."""
+    return _TOKEN_QUERY_RE.sub(r"\1***", text)
+
+
+class BoundedThreadingHTTPServer(ThreadingMixIn, HTTPServer):
+    """HTTP server with a cap on concurrent handler threads.
+
+    Prevents unbounded thread growth from GUI polling and avoids silent
+    connection resets when ``threading.Thread.start()`` fails under memory
+    pressure (``can't start new thread``).
+    """
+
+    daemon_threads = True
+    allow_reuse_address = True
+    thread_spawn_errors = 0
+
+    def __init__(self, *args, max_workers: int = 48, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._max_workers = max(8, int(max_workers))
+        self._thread_semaphore = threading.BoundedSemaphore(self._max_workers)
+
+    def process_request(self, request, client_address):
+        if not self._thread_semaphore.acquire(blocking=False):
+            try:
+                request.close()
+            except Exception:
+                pass
+            return
+        try:
+            t = threading.Thread(
+                target=self._process_request_bounded,
+                args=(request, client_address),
+                daemon=self.daemon_threads,
+            )
+            t.start()
+        except RuntimeError as exc:
+            self._thread_semaphore.release()
+            self.thread_spawn_errors += 1
+            log.warn(
+                "gui",
+                f"HTTP handler thread spawn failed (#{self.thread_spawn_errors}): {exc}",
+            )
+            try:
+                request.close()
+            except Exception:
+                pass
+
+    def _process_request_bounded(self, request, client_address):
+        try:
+            self.process_request_thread(request, client_address)
+        finally:
+            self._thread_semaphore.release()
+
+
 # ── Activity Log (кольцевой буфер последних действий) ──
 class ActivityLog:
     """Буфер последних действий Koan для отображения в GUI."""
@@ -1476,9 +1864,12 @@ class ActivityLog:
 
 
 class KoanGUIHandler(
+    CalibrationHandlersMixin,
     InboxHandlersMixin,
     BetaFeedbackHandlersMixin,
     PrivacyHandlersMixin,
+    BodyServicesHandlersMixin,
+    ToolCardHandlersMixin,
     OnboardingHandlersMixin,
     ConnectionHandlersMixin,
     ResourceGraphHandlersMixin,
@@ -1493,7 +1884,7 @@ class KoanGUIHandler(
     """HTTP-обработчик для GUI Koan."""
 
     def log_message(self, fmt, *args):
-        log.data("gui", "http", str(args[0]) if args else "")
+        log.data("gui", "http", _redact_token(str(args[0])) if args else "")
 
     @property
     def mind(self) -> KoanConsciousness:
@@ -1506,7 +1897,6 @@ class KoanGUIHandler(
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
-        self._cors()
         self.end_headers()
         self.wfile.write(body)
 
@@ -1516,7 +1906,6 @@ class KoanGUIHandler(
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-cache")
         self.send_header("Connection", "keep-alive")
-        self._cors()
         self.end_headers()
 
     def _sse(self, data):
@@ -1566,18 +1955,88 @@ class KoanGUIHandler(
         return _ctx()
 
     def _body(self):
+        if urlparse(self.path).path == "/api/chat":
+            from user_image_ingress import MAX_HTTP_BYTES, UserImageError
+            # No read may precede framing validation, including duplicate headers.
+            lengths = self.headers.get_all("Content-Length", [])
+            if self.headers.get_all("Transfer-Encoding", []):
+                self.close_connection = True
+                raise UserImageError(400, "chat_framing")
+            if len(lengths) != 1 or not re.fullmatch(r"[0-9]+", lengths[0]):
+                self.close_connection = True
+                raise UserImageError(400, "chat_framing")
+            # Bound digit count before int conversion as well as the body read.
+            if len(lengths[0]) > 10 or int(lengths[0]) > MAX_HTTP_BYTES:
+                self.close_connection = True
+                raise UserImageError(413, "chat_too_large")
+            length = int(lengths[0])
+            raw = None
+            try:
+                raw = self.rfile.read(length)
+                if len(raw) != length:
+                    self.close_connection = True
+                    raise UserImageError(400, "chat_json")
+                def unique_object(pairs):
+                    result = {}
+                    for key, value in pairs:
+                        if key in result:
+                            raise ValueError("duplicate key")
+                        result[key] = value
+                    return result
+                def invalid_constant(value):
+                    raise ValueError("invalid JSON constant")
+                return json.loads(raw.decode("utf-8"), object_pairs_hook=unique_object,
+                                  parse_constant=invalid_constant)
+            except (UnicodeError, ValueError, RecursionError):
+                raise UserImageError(400, "chat_json") from None
+            finally:
+                raw = None
         length = int(self.headers.get("Content-Length", 0))
         raw = self.rfile.read(length).decode("utf-8") if length else "{}"
         return json.loads(raw)
 
-    def _cors(self):
-        self.send_header("Access-Control-Allow-Origin", "*")
+    # ── Сетевая граница (ARCH-1533) ──
+    #
+    # CORS-заголовка нет ни в одном ответе намеренно: SPA раздаёт тот же
+    # процесс (same-origin), а легитимного кросс-origin потребителя в дереве нет.
+    # Появится — отдельная карточка с allowlist, не возврат «*».
+
+    def _is_loopback_peer(self) -> bool:
+        """Петлевая часть гейта — переиспользуется более строгими гейтами
+        (credential reveal по ARCH-1092 зовёт ИМЕННО её, а не _gui_access_ok)."""
+        try:
+            return self.client_address[0] in _LOOPBACK
+        except (AttributeError, IndexError, TypeError):
+            return False
+
+    def _gui_access_ok(self) -> bool:
+        """Гейт сетевой границы: петля — всегда; LAN — только при allow_lan,
+        статика без токена, /api/* — по токену сессии."""
+        if self._is_loopback_peer():
+            return True
+        if not getattr(self.server, "allow_lan", False):
+            return False
+        parsed = urlparse(self.path)
+        if not parsed.path.startswith("/api/"):
+            return True  # оболочка страницы и статика — чтобы было с чего ввести токен
+        expected = getattr(self.server, "session_token", None)
+        if not expected:
+            return False
+        presented = (self.headers.get("Authorization", "") or "").strip()
+        presented = presented.removeprefix("Bearer ").strip()
+        if not presented and getattr(self, "command", "") == "GET":
+            # EventSource не умеет заголовков — для GET допускается ?token=…
+            presented = (parse_qs(parsed.query).get("token") or [""])[0]
+        if not presented:
+            return False
+        return hmac.compare_digest(
+            presented.encode("utf-8", "replace"), str(expected).encode("utf-8")
+        )
 
     def _redirect(self, location: str, status: int = 308):
         self.send_response(status)
         self.send_header("Location", location)
         self.send_header("Content-Length", "0")
-        self._cors()
         self.end_headers()
 
     def _serve_file(self, name, ctype):
@@ -1593,39 +2052,52 @@ class KoanGUIHandler(
         self.send_response(200)
         self.send_header("Content-Type", f"{ctype}; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
-        self._cors()
         self.end_headers()
         self.wfile.write(body)
 
     # ── Routing ──
 
     def do_OPTIONS(self):
+        if not self._gui_access_ok():
+            self.send_error(403)
+            return
         self.send_response(204)
-        self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type")
         self.end_headers()
 
     def do_GET(self):
+        if not self._gui_access_ok():
+            self.send_error(403)
+            return
         p = urlparse(self.path).path
+        if p in ("/calibration", "/calibration/queue", "/calibration/report",
+                 "/calibration/propose", "/calibration/frame",):
+            return self._h_calibration()
         qs = parse_qs(urlparse(self.path).query)
         routes = {
             "/": lambda: self._serve_file("index.html", "text/html"),
             "/index.html": lambda: self._serve_file("index.html", "text/html"),
             "/debug/kernel": lambda: self._serve_file("index.html", "text/html"),
             "/api/status": self._h_status,
+            "/api/runtime/health": self._h_runtime_health,
             "/api/ui/manifest": self._h_ui_manifest,
+            "/api/body/services": self._h_body_services,
             "/api/ui/bundle/manifest": self._h_ui_bundle_manifest,
             "/api/model/profiles": self._h_model_profiles,
             "/api/reflections": self._h_reflections,
             "/api/reflections/pending": self._h_reflections_pending,
+            "/api/chat/mode": self._h_chat_mode,
             "/api/tasks": self._h_tasks,
             "/api/context": self._h_context,
             "/api/events": self._h_events,
             "/api/tools": self._h_tools,
             "/api/tools/schemas": self._h_tools_schemas,
+            "/api/tools/card": self._h_tool_card,
             "/api/projects": self._h_projects,
             "/api/activity": self._h_activity,
+            "/api/activity-log": self._h_activity_log,
+            "/api/device-activity": self._h_device_activity,
             "/api/conversations": self._h_conversations_list,
             "/api/entities/types": self._h_entity_types,
             "/api/reviews": self._h_reviews,
@@ -1658,6 +2130,7 @@ class KoanGUIHandler(
             "/api/vector_stats": self._h_vector_stats,
             "/api/vector_config": self._h_vector_config_get,
             "/api/stt_config": self._h_stt_config_get,
+            "/api/graph_model_policy": self._h_graph_model_policy_get,
             "/api/vector_recall": self._h_vector_recall,
             "/api/rag/status": self._h_rag_status,
             "/api/queue": self._h_queue_status,
@@ -1666,8 +2139,12 @@ class KoanGUIHandler(
             "/api/privacy/state": self._h_privacy_state,
             "/api/connections/health": self._h_connections_health,
             "/api/resource-graph/health": self._h_resource_graph_health,
+            "/api/resource-graph/content-memory": self._h_resource_graph_content_memory,
             "/api/resource-graph/graph": self._h_resource_graph_view,
             "/api/resource-graph/surface-screenshots": self._h_resource_graph_surface_screenshots,
+            "/api/resource-graph/picture": self._h_resource_graph_picture,
+            "/api/resource-graph/candidate-picture": self._h_resource_graph_candidate_picture,
+            "/api/resource-graph/candidate-history": self._h_resource_graph_candidate_history,
             "/api/identity-graph/health": self._h_identity_graph_health,
             "/api/data/file": self._h_data_file,
             "/api/last-prompt": self._h_last_prompt,
@@ -1714,10 +2191,17 @@ class KoanGUIHandler(
             self.send_error(404)
 
     def do_POST(self):
+        if not self._gui_access_ok():
+            self.send_error(403)
+            return
         p = urlparse(self.path).path
+        if p in ("/calibration/label",):
+            return self._h_calibration()
         routes = {
+            "/api/resource-graph/temporary-delete": self._h_resource_graph_temporary_delete,
             "/api/chat": self._h_chat,
             "/api/chat/control": self._h_chat_control,
+            "/api/chat/mode": self._h_chat_mode,
             "/api/act": self._h_act,
             "/api/feed/send": self._h_feed_send,
             "/api/model/switch": self._h_model_switch,
@@ -1758,8 +2242,12 @@ class KoanGUIHandler(
             "/api/vector_reindex": self._h_vector_reindex,
             "/api/vector_config": self._h_vector_config_set,
             "/api/stt_config": self._h_stt_config_set,
+            "/api/graph_model_policy": self._h_graph_model_policy_set,
             "/api/idle": self._h_idle,
             "/api/ui/validate": self._h_ui_validate,
+            "/api/body/services/eyes": self._h_body_eyes,
+            "/api/body/services/assembly": self._h_body_assembly,
+            "/api/tools/promote": self._h_tool_promote,
             "/api/tool_call": self._h_tool_call,
             "/api/ask_user/respond": self._h_ask_user_respond,
             "/api/copilot_queue/complete": self._h_copilot_queue_complete,
@@ -1772,6 +2260,7 @@ class KoanGUIHandler(
             "/api/connections/reconnect": self._h_connections_reconnect,
             "/api/connections/recovery-request": self._h_connections_recovery_request,
             "/api/connections/revoke": self._h_connections_revoke,
+            "/api/relay/setup": self._h_relay_setup,
             "/api/privacy/forget-person": self._h_privacy_forget_person,
             "/api/privacy/forget-channel": self._h_privacy_forget_channel,
             "/api/privacy/revoke-channel": self._h_privacy_revoke_channel,
@@ -1824,6 +2313,53 @@ class KoanGUIHandler(
         except Exception as e:
             self._json({"error": str(e)}, 500)
 
+    def _h_activity_log(self):
+        """User activity sessions from passive observation (O4.3)."""
+        try:
+            from user_activity_log import list_activity_sessions
+            em = getattr(self.mind, "entity_manager", None) or getattr(self.mind.tools, "entity_manager", None)
+            limit = 50
+            device_node_id = ""
+            try:
+                from urllib.parse import urlparse, parse_qs
+                qs = parse_qs(urlparse(self.path).query)
+                if qs.get("limit"):
+                    limit = int(qs["limit"][0])
+                if qs.get("device_node_id"):
+                    device_node_id = str(qs["device_node_id"][0])
+            except Exception:
+                limit = 50
+            sessions = (
+                list_activity_sessions(em, limit=limit, device_node_id=device_node_id)
+                if em is not None else []
+            )
+            self._json({"sessions": sessions, "count": len(sessions), "device_node_id": device_node_id or None})
+        except Exception as exc:
+            self._json({"error": str(exc), "sessions": [], "count": 0}, status=500)
+
+    def _h_device_activity(self):
+        """Per-device activity registry snapshot (D5.2)."""
+        try:
+            from device_activity import get_state, list_idle_devices, get_active_devices
+            em = getattr(self.mind, "entity_manager", None) or getattr(self.mind.tools, "entity_manager", None)
+            if em is None:
+                self._json({"devices": [], "active_devices": []})
+                return
+            active = get_active_devices(em)
+            idle = list_idle_devices(em, min_idle_sec=0)
+            devices = []
+            for row in idle:
+                node_id = str(row.get("device_node_id") or "")
+                if node_id in {d.get("device_node_id") for d in devices}:
+                    continue
+                devices.append({"device_node_id": node_id, **get_state(em, node_id)})
+            for node_id in active:
+                if node_id not in {d.get("device_node_id") for d in devices}:
+                    devices.append({"device_node_id": node_id, **get_state(em, node_id)})
+            self._json({"devices": devices, "active_devices": active})
+        except Exception as exc:
+            self._json({"error": str(exc), "devices": [], "active_devices": []}, status=500)
+
     def _h_activity(self):
         """Текущая активность Koan: процессы, рефлексия, последние действия."""
         try:
@@ -1862,6 +2398,21 @@ class KoanGUIHandler(
 
     # ── API: GUI Events SSE ──
 
+    def _ask_stream_route(self):
+        tools = self.server.mind.tools
+        bus, route = tools._ask_scope()
+        if bus is not self.server.sse_bus:
+            raise ValueError("ask route unavailable")
+        return route
+
+    def _event_wire(self, event, compat=False):
+        if not event.is_for_route(self._ask_stream_route()):
+            raise ValueError("ask route unavailable")
+        wire = event.to_compat_dict() if compat else event.to_dict()
+        if event.event == "ask_user_close":
+            ask_close_projection(wire)
+        return wire
+
     def _h_events(self):
         """SSE поток для GUI-уведомлений (тосты, статус, подсказки).
 
@@ -1870,9 +2421,45 @@ class KoanGUIHandler(
         """
         bus = getattr(self.server, 'sse_bus', None)
         if bus:
-            sub = bus.subscribe()
+            sub = None
+            try:
+                route = self._ask_stream_route()
+                sub = bus.subscribe(route=route, max_events=256)
+                snapshot = self.server.mind.tools.ask_user_snapshot()
+                if not isinstance(snapshot, dict) or set(snapshot) != {"event", "channel", "version", "watermark", "pending"}:
+                    raise ValueError("ask bootstrap unavailable")
+                watermark = snapshot["watermark"]
+                if (snapshot.get("event") != "ask_user_snapshot" or snapshot.get("version") != 2
+                        or type(watermark) is not int or watermark < 0 or not isinstance(snapshot.get("pending"), list)):
+                    raise ValueError("ask bootstrap unavailable")
+                if snapshot.get("channel") != "user" or type(snapshot.get("version")) is not int:
+                    raise ValueError("ask bootstrap unavailable")
+                seen_ids = set()
+                previous_seq = 0
+                previous_revision = 0
+                for item in snapshot["pending"]:
+                    if not isinstance(item, dict):
+                        raise ValueError("ask bootstrap unavailable")
+                    raw = {k: v for k, v in item.items() if k not in ("action_id", "open_seq", "revision")}
+                    validated = ask_projection(raw, item.get("action_id"), item.get("open_seq"), item.get("revision"))
+                    seq = validated["open_seq"]
+                    if validated != item or seq <= previous_seq or validated["revision"] > watermark or validated["revision"] <= previous_revision or validated["request_id"] in seen_ids:
+                        raise ValueError("ask bootstrap unavailable")
+                    previous_seq = seq
+                    previous_revision = validated["revision"]
+                    seen_ids.add(validated["request_id"])
+            except Exception:
+                if sub is not None:
+                    bus.unsubscribe(sub)
+                self._sse_start()
+                self._sse({"event": "ask_user_unavailable"})
+                self.close_connection = True
+                return
             self._sse_start()
             try:
+                if sub.overflowed:
+                    raise SubscriptionOverflow("subscription unavailable")
+                self._sse(snapshot)
                 while True:
                     event = sub.get(timeout=30)
                     if event is None:
@@ -1880,9 +2467,14 @@ class KoanGUIHandler(
                         if getattr(self, '_sse_broken', False):
                             break
                         continue
-                    self._sse(event.to_dict())
+                    if event.event in ("ask_user", "ask_user_close") and event.revision <= watermark:
+                        continue
+                    self._sse(self._event_wire(event))
                     if getattr(self, '_sse_broken', False):
                         break
+            except (SubscriptionOverflow, ValueError):
+                self.close_connection = True
+                self._sse({"event": "ask_user_unavailable"})
             except (BrokenPipeError, ConnectionResetError, OSError):
                 pass
             finally:
@@ -1894,6 +2486,14 @@ class KoanGUIHandler(
                 while True:
                     try:
                         evt = self.server.gui_events.get(timeout=30)
+                        if isinstance(evt, dict) and evt.get("event") in ("ask_user", "ask_user_close"):
+                            continue
+                        if not isinstance(evt, dict):
+                            continue
+                        try:
+                            evt, _, _ = _project_telemetry(evt.get("event"), evt, manager=self.server.mind.tools)
+                        except ValueError:
+                            continue
                         self._sse(evt)
                     except queue.Empty:
                         self.wfile.write(b": keepalive\n\n")
@@ -1942,64 +2542,113 @@ class KoanGUIHandler(
     # ── API: Chat (streaming) ──
 
     def _h_chat(self):
-        data = self._body()
-        msg = data.get("message", "").strip()
-        if not msg:
-            return self._json({"error": "Empty message"}, 400)
+        from user_image_ingress import prepare_user_image, UserImageError
 
-        self.mind.tools.cancel_all_asks()  # abort pending ask_user
-        log.action("gui", "chat", msg[:60])
-
-        # Push to priority queue as unified user_message
-        pq = getattr(self.server, 'priority_queue', None)
-        bus = getattr(self.server, 'sse_bus', None)
-
-        # Detect satellite origin (header set by relay_connect)
-        origin_device = self.headers.get("X-Origin-Device", "")
-        origin_device_name = self.headers.get("X-Origin-Device-Name", "")
-
-        # Push user message to feed for visibility & sync
-        feed = self.mind.tools.feed
-        source_label = f"satellite:{origin_device_name}" if origin_device_name else "user"
-        feed.push("user_message", msg, "", source=source_label,
-                  chain={"type": "user", "id": None,
-                         "title": origin_device_name or "Пользователь"})
-
-        if pq and bus:
-            action = pq.push(
-                Priority.USER_IMMEDIATE,
-                "user_message",
-                payload={
-                    "message": msg,
-                    "gui_prompt": self.server.gui_prompt,
-                    "origin_device": origin_device,
-                    "origin_device_name": origin_device_name,
-                },
-                channel="satellite" if origin_device else "user",
-            )
-            sub = bus.subscribe(action_id=action.id)
-            self._sse_start()
-            self.server._streaming_active = True
+        lease = None
+        data = images = None
+        try:
             try:
-                while True:
-                    event = sub.get(timeout=30)
-                    if event is None:
-                        self._sse_keepalive()
+                data = self._body()
+                if not isinstance(data, dict) or not isinstance(data.get("message", ""), str):
+                    raise UserImageError(400, "chat_schema")
+                msg = data.get("message", "").strip()
+                if not msg:
+                    return self._json({"error": "Empty message"}, 400)
+                if "context_images" in data:
+                    if (type(data["context_images"]) is not list
+                            or len(data["context_images"]) > 1
+                            or any(type(image) is not str for image in data["context_images"])
+                            or set(data) - {"message", "source_client", "context_images"}
+                            or not isinstance(data.get("source_client", ""), str)):
+                        raise UserImageError(400, "image_schema")
+                source_client = str(data.get("source_client") or "").strip()[:40]
+                images = data.pop("context_images", None)
+                # Only the actual listener address supplies the expected origin.
+                # Neither Host nor forwarded/source-client claims grant authority.
+                address = getattr(self.server, "server_address", ())
+                server_origin = None
+                if len(address) >= 2 and address[0] in _LOOPBACK:
+                    host = "[::1]" if address[0] == "::1" else address[0]
+                    server_origin = f"http://{host}:{address[1]}"
+                if images:
+                    for name in ("Host", "Origin", "X-Koan-Image-Session"):
+                        if len(self.headers.get_all(name, [])) > 1:
+                            raise UserImageError(403, "image_origin")
+                lease = prepare_user_image(images, mind=self.mind,
+                    peer=getattr(self, "client_address", (None,))[0],
+                    headers=self.headers, server_origin=server_origin)
+                pq = getattr(self.server, 'priority_queue', None)
+                bus = getattr(self.server, 'sse_bus', None)
+                if lease is not None and (not pq or not bus):
+                    raise UserImageError(503, "image_queue_unavailable")
+            except UserImageError as exc:
+                return self._json({"error": exc.reason}, exc.status)
+            finally:
+                # Parsed JSON and encoded image references die before feed/queue/SSE.
+                images = None
+                if isinstance(data, dict):
+                    data.clear()
+                data = None
+
+            self.mind.tools.cancel_all_asks()
+            log.action("gui", "chat", msg[:60])
+            origin_device = self.headers.get("X-Origin-Device", "")
+            origin_device_name = self.headers.get("X-Origin-Device-Name", "")
+            feed = self.mind.tools.feed
+            source_label = f"satellite:{origin_device_name}" if origin_device_name else "user"
+            feed.push("user_message", msg, "", source=source_label,
+                      data={"source_client": source_client} if source_client else None,
+                      chain={"type": "user", "id": None,
+                             "title": origin_device_name or "Пользователь"})
+
+            if pq and bus:
+                extra = {"user_image_lease": lease} if lease is not None else {}
+                action = pq.push(
+                    Priority.USER_IMMEDIATE, "user_message",
+                    payload={"message": msg, "gui_prompt": self.server.gui_prompt,
+                             "origin_device": origin_device,
+                             "origin_device_name": origin_device_name},
+                    channel="satellite" if origin_device else "user", **extra)
+                sub = None
+                try:
+                    sub = bus.subscribe(action_id=action.id, route=self._ask_stream_route())
+                    self._sse_start()
+                    self.server._streaming_active = True
+                    while True:
+                        event = sub.get(timeout=30)
+                        if event is None:
+                            self._sse_keepalive()
+                            if getattr(self, '_sse_broken', False):
+                                break
+                            continue
+                        self._sse(self._event_wire(event, compat=True))
                         if getattr(self, '_sse_broken', False):
                             break
-                        continue
-                    self._sse(event.to_compat_dict())
-                    if getattr(self, '_sse_broken', False):
-                        break
-                    if event.event in ("done", "action_complete"):
-                        break
-                    if event.data.get("done"):
-                        break
-            except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError, OSError):
-                log.data("gui", "chat", "клиент отключился")
-            finally:
-                bus.unsubscribe(sub)
-                self.server._streaming_active = False
+                        if event.event in ("done", "action_complete") or event.data.get("done"):
+                            break
+                except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError, OSError):
+                    log.data("gui", "chat", "клиент отключился")
+                finally:
+                    if sub is not None:
+                        bus.unsubscribe(sub)
+                    self.server._streaming_active = False
+        finally:
+            if lease is not None:
+                lease.close()
+
+    # ── API: Chat mode (feed stream or focus on the conversation) ──
+
+    def _h_chat_mode(self):
+        """GET: the chat's mode; POST {"mode": "feed" | "focus"}: set it and keep it in the config."""
+        from chat_pipeline import CONFIG_KEY, MODES, chat_mode
+        if self.command == "POST":
+            mode = str(self._body().get("mode") or "").strip().lower()
+            if mode not in MODES:
+                return self._json({"error": f"mode is one of {', '.join(MODES)}"}, 400)
+            self.mind.config[CONFIG_KEY] = mode
+            self.mind._save_config()
+            log.action("gui", "chat mode", mode)
+        return self._json({"mode": chat_mode(self.mind.config), "modes": list(MODES)})
 
     # ── API: Control channel (interrupt / regenerate / edit_last) ──
 
@@ -2107,7 +2756,7 @@ class KoanGUIHandler(
                 },
                 channel="user",
             )
-            sub = bus.subscribe(action_id=action.id)
+            sub = bus.subscribe(action_id=action.id, route=self._ask_stream_route())
             self._sse_start()
             self.server._streaming_active = True
             try:
@@ -2118,7 +2767,7 @@ class KoanGUIHandler(
                         if getattr(self, '_sse_broken', False):
                             break
                         continue
-                    self._sse(event.to_compat_dict())
+                    self._sse(self._event_wire(event, compat=True))
                     if getattr(self, '_sse_broken', False):
                         break
                     if event.event in ("done", "action_complete"):
@@ -2390,7 +3039,7 @@ class KoanGUIHandler(
                 },
                 channel="user",
             )
-            sub = bus.subscribe(action_id=action.id)
+            sub = bus.subscribe(action_id=action.id, route=self._ask_stream_route())
             self._sse_start()
             self.server._streaming_active = True
             try:
@@ -2401,7 +3050,7 @@ class KoanGUIHandler(
                         if getattr(self, '_sse_broken', False):
                             break
                         continue
-                    self._sse(event.to_compat_dict())
+                    self._sse(self._event_wire(event, compat=True))
                     if getattr(self, '_sse_broken', False):
                         break
                     if event.event in ("done", "action_complete"):
@@ -2540,6 +3189,92 @@ class KoanGUIHandler(
             self._json({"ok": True, "tool": tool_name, "result": result})
         except Exception as e:
             self._json({"ok": False, "tool": tool_name, "error": str(e)}, 500)
+
+    # ── API: форма настройки Relay (ARCH-1092 «Вход пароля Relay», T-2229) ──
+
+    _RELAY_SETUP_FIELDS = (
+        "relay_url", "auth_mode", "email", "password", "display_name", "device_name",
+        "relay_tls_sha256",
+    )
+
+    def _h_relay_setup(self):
+        """POST /api/relay/setup — вход пароля владельца Relay формой GUI.
+
+        Тело: {relay_url, auth_mode: login|register, email, password,
+        display_name, device_name, relay_tls_sha256}; отпечаток необязателен,
+        неверный формат — отказ до ``_do_setup`` (T-2323). Зовёт ``_do_setup``
+        плагина ``relay_connect`` НАПРЯМУЮ — модулем из записи загрузчика с мостом ``KoanBridge`` — мимо
+        ``ToolDispatcher.call``: пароля нет ни в журнале, ни в ленте активности,
+        ни в SSE, потому что туда нечему попадать. Тело запроса не журналируется;
+        в ответе — success, result / error, device_id, без пароля и без полей
+        записи ``sangha_relay``. Инструмент модели ``relay_connect action=setup``
+        отказывает (решение T-1694 по Q-043(а)).
+        """
+        try:
+            body = self._body()
+        except Exception:
+            return self._json({"success": False, "error": "Некорректное тело запроса"}, 400)
+        if not isinstance(body, dict):
+            return self._json({"success": False, "error": "Некорректное тело запроса"}, 400)
+
+        args = {k: str(body.get(k) or "") for k in self._RELAY_SETUP_FIELDS}
+        password = args["password"]
+        auth_mode = args["auth_mode"].strip().lower() or "login"
+        if auth_mode not in ("login", "register"):
+            return self._json({
+                "success": False, "error": "auth_mode должен быть login или register",
+            }, 400)
+        args["auth_mode"] = auth_mode
+        from instruments_path import ensure_instruments_on_path
+        ensure_instruments_on_path()
+        from base_plugins.relay_connect_tls import RELAY_TLS_TEXTS, _normalize_tls_sha256
+        tls_sha256 = _normalize_tls_sha256(args["relay_tls_sha256"])
+        if tls_sha256 is None:
+            return self._json({"success": False, "error": RELAY_TLS_TEXTS["format"]}, 400)
+        args["relay_tls_sha256"] = tls_sha256
+        if not args["device_name"].strip():
+            args["device_name"] = "Koan Primary"
+
+        tools = getattr(self.mind, "tools", None)
+        loader = getattr(tools, "plugin_loader", None)
+        plugins = getattr(loader, "_plugins", None)
+        plugin = plugins.get("relay_connect") if isinstance(plugins, dict) else None
+        module = plugin.get("module") if isinstance(plugin, dict) else None
+        do_setup = getattr(module, "_do_setup", None)
+        if not callable(do_setup):
+            return self._json({"success": False, "error": "Плагин relay_connect не загружен"}, 503)
+        # Мост relay_connect — суженный по его списку допуска (ARCH-3437 С12).
+        from tools.tool_access import ToolAccess, scoped
+        bridge = scoped(getattr(loader, "_koan_bridge", None),
+                        ToolAccess.for_module("relay_connect", module, plugin.get("layer") or ""))
+
+        try:
+            result = do_setup(bridge, args)
+        except Exception as e:
+            # Только тип: текст исключения мог бы нести фрагмент запроса.
+            log.error("gui", f"relay setup: исключение {type(e).__name__}")
+            return self._json({"success": False, "error": "Ошибка настройки Relay"}, 500)
+        if not isinstance(result, dict):
+            result = {}
+
+        def _clean(text) -> str:
+            text = str(text or "")
+            if password and password in text:
+                text = text.replace(password, "***")
+            return text
+
+        ok = bool(result.get("success"))
+        (log.ok if ok else log.warn)("gui", f"relay setup: auth_mode={auth_mode} success={ok}")
+        if ok:
+            return self._json({
+                "success": True,
+                "result": _clean(result.get("result")),
+                "device_id": _clean(result.get("device_id")),
+            })
+        return self._json({
+            "success": False,
+            "error": _clean(result.get("error")) or "Ошибка настройки Relay",
+        })
 
     def _h_digest_run(self):
         """POST /api/digest/run — запустить дайджест.
@@ -2785,71 +3520,159 @@ class KoanGUIHandler(
             }
             effective_response = response or label_map.get(decision, "")
             result = None
-            if _is_mvp_send_approval(entry_data):
+            if entry_data.get("source_type") == "ask_user":
+                tool_request_id = entry_data.get("tool_request_id")
+                row_id = entry_obj.get("id")
+                # Inbox may answer only the exact currently published live ask.
+                valid_id = (
+                    not isinstance(request_id, bool)
+                    and isinstance(request_id, (int, str))
+                    and str(request_id).isdecimal() and int(request_id) > 0
+                )
+                if (entry.get("success") is False or entry.get("type", "user_requests") != "user_requests"
+                        or not valid_id or type(row_id) is not int or row_id != int(request_id)
+                        or entry_data.get("status") != "pending"
+                        or not isinstance(tool_request_id, str) or not tool_request_id.strip()
+                        or not self.mind.tools.respond_to_ask(
+                            tool_request_id, effective_response, expected_entry_id=int(request_id),
+                        )):
+                    return self._json({"error": "Запрос не найден или истёк"}, 404)
+                result = {"success": True, "answered": True, "resumed": False}
+            elif _is_mvp_send_approval(entry_data):
                 verdict = _mvp_approval_verdict(decision, effective_response)
                 if not verdict:
                     return self._json({"success": False, "error": "Approval requires approve or reject"}, 400)
                 if verdict == "approved":
-                    approval_result = _execute_mvp_send_approval(self.mind, int(request_id), entry_data)
+                    # I17: правка поля черновика без «Изменить» не теряется (edit и
+                    # approve одним действием) — но только из явного ``draft_text``
+                    # карточки черновика; ``response`` (заметка ассистенту в панели
+                    # «Запросы») текстом отправки не становится никогда. Второй
+                    # «Принять» во время отправки — отказ.
+                    raw_draft_text = body.get("draft_text")
+                    draft_text = "" if raw_draft_text is None else str(raw_draft_text)
+                    if raw_draft_text is not None and not _mvp_draft_text_norm(draft_text):
+                        # Человек стёр поле: старого текста он не видел — не шлём его.
+                        return self._json({"success": False, "error": _MVP_SEND_EMPTY_DRAFT_ERROR}, 400)
+                    entry_data, refusal, marks = _mvp_claim_send_approval(
+                        self.mind.tools.entity_manager,
+                        int(request_id),
+                        entry_data,
+                        decision=decision,
+                        draft_text=draft_text,
+                        confirm_resend=body.get("confirm_resend") is True,
+                    )
+                    if refusal:
+                        confirm_required = bool(marks.get("confirm_resend_required"))
+                        refused = {
+                            "success": False,
+                            "approval_status": marks.get("approval_status") or "send_failed",
+                            "error": refusal,
+                        }
+                        if confirm_required:
+                            refused["confirm_resend_required"] = True
+                        reply = {"success": False, "error": refusal, "mvp_approval": refused}
+                        if confirm_required:
+                            reply["confirm_resend_required"] = True
+                        return self._json(reply, 409)
+                    stale_claim = bool(marks.get("stale_claim"))
+                    try:
+                        if stale_claim:
+                            # Захват пережил процесс: сначала история канала, не повтор вслепую.
+                            approval_result = _mvp_resolve_stale_send_claim(
+                                self.mind,
+                                int(request_id),
+                                entry_data,
+                                started_at=float(marks.get("stale_started_at") or 0.0),
+                            )
+                        else:
+                            approval_result = _execute_mvp_send_approval(self.mind, int(request_id), entry_data)
+                    except Exception as exc:
+                        # Захват не должен пережить сбой: иначе черновик заперт в «sending».
+                        failed = {"approval_status": "send_failed", "error": str(exc)}
+                        if stale_claim:
+                            failed["delivery_outcome_unknown"] = True
+                        _mvp_record_send_outcome(
+                            self.mind.tools.entity_manager, int(request_id), entry_data, failed,
+                        )
+                        raise
                     if not approval_result.get("success"):
                         approval_status = approval_result.get("approval_status", "send_failed")
-                        self.mind.tools.entity_manager.update_entry(
-                            "user_requests",
-                            int(request_id),
-                            data={
-                                **entry_data,
-                                "status": "pending",
-                                "response": effective_response,
-                                "decision": "approve",
-                                "approval_status": approval_status,
-                                "delivery_result": approval_result.get("delivery_result", {}),
-                                "draft_staleness": approval_result.get("draft_staleness", {}),
-                                "error": approval_result.get("error", "send failed"),
-                            },
+                        confirm_required = bool(approval_result.get("confirm_resend_required"))
+                        failed = {
+                            "status": "pending",
+                            "response": effective_response,
+                            "decision": "approve",
+                            "approval_status": approval_status,
+                            "delivery_result": approval_result.get("delivery_result", {}),
+                            "draft_staleness": approval_result.get("draft_staleness", {}),
+                            "error": approval_result.get("error", "send failed"),
+                        }
+                        if confirm_required:
+                            failed["delivery_outcome_unknown"] = True
+                        _mvp_record_send_outcome(
+                            self.mind.tools.entity_manager, int(request_id), entry_data, failed,
                         )
-                        return self._json({
+                        reply = {
                             "success": False,
                             "error": approval_result.get("error", "send failed"),
                             "mvp_approval": approval_result,
-                        }, 409 if approval_status == "refresh_required" else 500)
-                    result = rm.answer_user_request(int(request_id), effective_response)
-                    self.mind.tools.entity_manager.update_entry(
-                        "user_requests",
+                        }
+                        if confirm_required:
+                            reply["confirm_resend_required"] = True
+                        conflict = approval_status == "refresh_required" or confirm_required
+                        return self._json(reply, 409 if conflict else 500)
+                    final = _mvp_record_send_outcome(
+                        self.mind.tools.entity_manager,
                         int(request_id),
-                        data={
-                            **entry_data,
+                        entry_data,
+                        {
                             "status": "answered",
                             "response": effective_response,
                             "decision": "approve",
                             "approval_status": approval_result.get("approval_status", "sent"),
                             "delivery_result": approval_result.get("delivery_result", {}),
+                            # Ц21: draft age never requires renewal. Clear old stored diagnostics.
+                            "draft_staleness": {},
+                            "error": "",
                         },
                     )
+                    if not final:
+                        # Правка пришла после истёкшего захвата: запрос не закрыт,
+                        # новая ревизия ждёт решения человека.
+                        return self._json({
+                            "success": True,
+                            "mvp_approval": approval_result,
+                            "superseded_by_revision": True,
+                        })
+                    result = rm.answer_user_request(int(request_id), effective_response)
                     if isinstance(result, dict):
                         result = {**result, "mvp_approval": approval_result}
                 else:
-                    result = rm.answer_user_request(int(request_id), effective_response)
-                    updated_data = {
-                        **entry_data,
-                        "status": "answered",
-                        "response": effective_response,
-                        "decision": "reject",
-                        "approval_status": "rejected",
-                        "reject_reason": response,
-                        "rejected_at": _mvp_approval_now_iso(),
-                    }
-                    self.mind.tools.entity_manager.update_entry(
-                        "user_requests",
+                    # Отказ, пока сообщение отправляется, — неправда: 409.
+                    updated_data, refusal = _mvp_update_unless_sending(
+                        self.mind.tools.entity_manager,
                         int(request_id),
-                        data=updated_data,
+                        lambda data: {
+                            **data,
+                            "status": "answered",
+                            "response": effective_response,
+                            "decision": "reject",
+                            "approval_status": "rejected",
+                            "reject_reason": response,
+                            "rejected_at": _mvp_approval_now_iso(),
+                        },
                     )
+                    if refusal:
+                        refused = {"success": False, "approval_status": "sending", "error": refusal}
+                        return self._json({"success": False, "error": refusal, "mvp_approval": refused}, 409)
+                    result = rm.answer_user_request(int(request_id), effective_response)
                     _project_mvp_send_state(self.mind, int(request_id), updated_data, status="rejected")
                     if isinstance(result, dict):
                         result = {**result, "mvp_approval": {"success": True, "approval_status": "rejected", "reject_reason": response}}
             else:
                 result = rm.answer_user_request(int(request_id), effective_response)
             resolver_result = None
-            if request_type == "person_conflict":
+            if entry_data.get("source_type") != "ask_user" and request_type == "person_conflict":
                 resolver = getattr(self.mind, "person_resolver", None)
                 if resolver is not None and hasattr(resolver, "apply_user_conflict_resolution"):
                     resolver_result = resolver.apply_user_conflict_resolution(entry_obj, decision or effective_response, response)
@@ -2881,10 +3704,6 @@ class KoanGUIHandler(
                             "target_id": getattr(resolver_result, "target_id", ""),
                         },
                     }
-            if entry_data.get("source_type") == "ask_user":
-                tool_request_id = str(entry_data.get("tool_request_id") or "").strip()
-                if tool_request_id:
-                    self.mind.tools.respond_to_ask(tool_request_id, effective_response)
             # Feed: пользователь ответил на запрос
             feed = self.mind.tools.feed
             if feed:
@@ -2916,30 +3735,42 @@ class KoanGUIHandler(
                 processor = getattr(self.mind.tools, "channel_inbound_followup", None)
                 if processor is None:
                     return self._json({"success": False, "error": "Inbound follow-up processor is unavailable"}, 500)
-                if action == "convert_to_task":
-                    result = processor.convert_candidate_to_task(
-                        int(request_id),
-                        entry_data,
-                        title=str(body.get("title") or ""),
-                        description=str(body.get("description") or ""),
-                    )
-                else:
-                    result = processor.ignore_candidate_thread(int(request_id), entry_data)
+                title = str(body.get("title") or "")
+                description = str(body.get("description") or "")
+
+                def decide(data):
+                    # Процессор получает свежую запись, а не снимок до замка.
+                    if action == "convert_to_task":
+                        return processor.convert_candidate_to_task(
+                            int(request_id), data, title=title, description=description,
+                        )
+                    return processor.ignore_candidate_thread(int(request_id), data)
+                # I17: «В задачу» и «Игнорировать» во время отправки ответа — 409.
+                result, refusal = _mvp_guarded_request_action(em, int(request_id), decide)
+                if refusal:
+                    return self._json({"success": False, "error": refusal, "approval_status": "sending"}, 409)
                 return self._json(result, 200 if result.get("success") else 400)
             if not _is_mvp_send_approval(entry_data):
                 return self._json({"success": False, "error": "Request is not a channel send draft"}, 400)
             if action == "edit":
                 attachments = body.get("attachments") if isinstance(body.get("attachments"), list) else None
-                updated_data = _mvp_edit_send_draft(
-                    entry_data,
-                    text=str(body.get("text") or body.get("message") or ""),
-                    attachments=attachments,
-                )
+                text = str(body.get("text") or body.get("message") or "")
+
+                def change(data):
+                    return _mvp_edit_draft_marking_stale_claim(data, text=text, attachments=attachments)
             else:
-                updated_data = _mvp_refresh_send_draft_target(self.mind, entry_data)
-            result = em.update_entry("user_requests", int(request_id), data=updated_data)
-            if isinstance(result, dict) and result.get("success") is False:
-                return self._json(result, 400)
+                def change(data):
+                    return _mvp_refresh_send_draft_target(self.mind, data)
+            # I17: правка и обновление цели во время отправки снимали бы захват,
+            # а после «Игнорировать» / «В задачу» — открывали бы запрос заново.
+            updated_data, refusal = _mvp_update_unless_sending(em, int(request_id), change, allow_decided=False)
+            if refusal:
+                in_flight = refusal == _MVP_SEND_IN_FLIGHT_ERROR
+                return self._json({
+                    "success": False,
+                    "error": refusal,
+                    "approval_status": "sending" if in_flight else str(entry_data.get("approval_status") or ""),
+                }, 409)
             _project_mvp_send_state(self.mind, int(request_id), updated_data, status="waiting_approval")
             self._json({
                 "success": True,
@@ -3668,11 +4499,90 @@ class KoanGUIHandler(
 #  Entry point
 # ═══════════════════════════════════════════════════
 
-def start_gui(port: int = 3000, no_browser: bool = False, workspace: str = None):
-    """Запуск GUI-сервера Koan."""
-    _safe_print(f"\n  🌐 Запуск Koan GUI на порту {port}...")
+def _announce_session_token(port: int, session_token: str) -> None:
+    """Токен — только в консоль, один раз при старте; log.* его не видит."""
+    _safe_print("  🔑 LAN-доступ включён. Токен сессии (только здесь, в лог не пишется):")
+    _safe_print(f"     {session_token}")
+    _safe_print(f"     С другого устройства: http://<адрес-этой-машины>:{port}/?token={session_token}")
 
+
+@contextmanager
+def _managed_body_runtime(mind, enabled):
+    """Own the optional Body image lifetime across every GUI startup path."""
+    runtime = None
+
+    def close():
+        nonlocal runtime
+        owner, runtime = runtime, None
+        if owner is not None:
+            try:
+                owner.close()
+            except Exception:
+                log.warn("gui", "Завершение канала изображений требует проверки")
+
+    try:
+        if enabled:
+            from body_image_runtime import BodyImageRuntime
+
+            runtime = BodyImageRuntime.start(mind)
+        yield close
+    finally:
+        close()
+
+
+def start_gui(port: int = 3000, no_browser: bool = False, workspace: str = None,
+              allow_lan: bool = False, managed_body_images: bool = False,
+              _production_launch=None):
+    """Запуск GUI-сервера Koan.
+
+    allow_lan=False (умолчание) — сервер слушает только 127.0.0.1.
+    allow_lan=True (флаг --allow-lan либо KOAN_GUI_ALLOW_LAN=1) — 0.0.0.0, и каждый
+    /api/* не с петли требует Authorization: Bearer <token>; токен минтится на процесс
+    и печатается один раз в консоль (в log.* не пишется).
+    """
+    from single_instance import require_single_instance
+
+    require_single_instance()
+
+    allow_lan = _allow_lan_enabled(allow_lan)
+    host = _gui_bind_host(allow_lan)
+    session_token = _mint_session_token(allow_lan)
+    _safe_print(f"\n  🌐 Запуск Koan GUI на порту {port} ({host})...")
+    if session_token:
+        _announce_session_token(port, session_token)
+
+    # The launch is private process input, never an HTTP/CLI/config setting.
+    publisher = None
+    if _production_launch is not None:
+        from body_policy_publisher import ProductionPublisher
+        publisher = ProductionPublisher(_production_launch)
+    if os.environ.get("KOAN_PRODUCT_INBOX_SMOKE") == "1":
+        from product_inbox_smoke import install_product_inbox_smoke_model_refusal
+        install_product_inbox_smoke_model_refusal()
     mind = KoanConsciousness(workspace=workspace)
+    with _managed_body_runtime(mind, managed_body_images) as close_managed_images:
+        try:
+            try:
+                return _run_gui(mind, port, no_browser, workspace, allow_lan, host,
+                                session_token, close_managed_images, publisher)
+            finally:
+                if publisher is not None:
+                    publisher.close()
+        except BaseException:
+            # This also covers failures before _run_gui reaches its serve finally.
+            from runtime_shutdown import shutdown_runtime_with_retry
+            shutdown_runtime_with_retry(mind)
+            raise
+
+
+def _close_http_server_after_loop(server):
+    """Release the listening socket after either GUI request loop has exited."""
+    server.server_close()
+
+
+def _run_gui(mind, port, no_browser, workspace, allow_lan, host, session_token,
+             close_managed_images, publisher=None):
+    """Run the existing GUI after its optional image owner has been admitted."""
     try:
         from product_inbox_smoke import install_product_inbox_smoke_fixture
 
@@ -3688,8 +4598,11 @@ def start_gui(port: int = 3000, no_browser: bool = False, workspace: str = None)
     if gui_prompt_file.exists():
         gui_prompt = gui_prompt_file.read_text(encoding="utf-8")
 
-    # Event queue для GUI-инструментов
-    gui_events = queue.Queue()
+    # Event queue для GUI-инструментов. /api/events читает только шину, поэтому
+    # это мост на неё: обычную очередь здесь не разбирал бы никто.
+    sse_bus = SSEBus.instance()
+    gui_events = LegacyQueueBridge(sse_bus, tool_manager=mind.tools)
+    mind.tools._bind_ask_bus(sse_bus)
     mind.tools._gui_events = gui_events
     # Канал toast-всплывашек: notifier.notify_user(...) пишет сюда же.
     try:
@@ -3703,17 +4616,19 @@ def start_gui(port: int = 3000, no_browser: bool = False, workspace: str = None)
     mind.tools._activity_log = activity_log
 
     # Reflections
-    mind.tools.reflections.start()
-    mind.tools.activity_monitor.start()
+    # The eyes context for the chat: eyes_now watches what the person does (eyes_context)
+    try:
+        import eyes_context
+        eyes_context.start(mind.config)
+    except Exception as e:
+        log.warn("eyes", f"глаза не запущены: {e}")
 
     # Context store
     ctx_store = ContextStore(mind.tools.data_root)
 
     # ── Unified Architecture: Queue + SSEBus + Executor ──
     priority_queue = KoanPriorityQueue()
-    sse_bus = SSEBus.instance()
     sse_bus.set_feed(mind.tools.feed)
-    sse_bus.set_gui_events(gui_events)
 
     # Wire SSEBus into tools (for ask_user SSE routing)
     mind.tools._sse_bus = sse_bus
@@ -3737,10 +4652,44 @@ def start_gui(port: int = 3000, no_browser: bool = False, workspace: str = None)
         bus=sse_bus,
         reflections=mind.tools.reflections,
     )
-    executor.start()
-
-    server = ThreadedHTTPServer(("0.0.0.0", port), KoanGUIHandler)
+    if publisher is not None:
+        publisher.start(executor)
+    server = BoundedThreadingHTTPServer((host, port), KoanGUIHandler)
+    server.allow_lan = allow_lan
+    server.session_token = session_token
     server.mind = mind
+    # ГР-15: the graph tab reads the general graph of the data root: the koan folder from
+    # sources, build/entities in koan.exe (ARCH-3437 С3).
+    try:
+        from body_bridge import code_root, koan_root
+        server.resource_graph_root = koan_root()
+        graph_code_root = code_root()
+    except Exception:
+        server.resource_graph_root = graph_code_root = None
+    graph_autobuild_stop = threading.Event()
+    # koan.exe runs no .py itself: the autobuild pass needs the tools' Python (ARCH-3437 С6).
+    if server.resource_graph_root is not None and not getattr(sys, 'frozen', False):
+        def _graph_autobuild_loop():
+            import subprocess
+            from feature_flags import GRAPH_AUTOBUILD_ENABLED
+            root = server.resource_graph_root
+            script = graph_code_root / 'instruments/resource-graph' / 'graph_autobuild.py'
+            while not graph_autobuild_stop.is_set():
+                enabled = mind.feature_flags.get(GRAPH_AUTOBUILD_ENABLED)
+                if enabled and script.is_file():
+                    try:
+                        subprocess.run([sys.executable, str(script), '--root', str(root), '--once'],
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                       timeout=1800, check=False)
+                    except (OSError, subprocess.TimeoutExpired):
+                        pass
+                if graph_autobuild_stop.wait(1800 if enabled else 30):
+                    break
+        threading.Thread(target=_graph_autobuild_loop, name='graph-autobuild', daemon=True).start()
+    # Eyes and the resource graph record their facts as entities through their adapters
+    # (ARCH-3437 С9, Q-168 а): loaded into Koan, given a bridge narrowed to the project's types.
+    import project_entities
+    server.project_entities_stop = project_entities.start_for(mind)
     server.gui_prompt = gui_prompt
     server.gui_events = gui_events
     server.activity_log = activity_log
@@ -3748,6 +4697,31 @@ def start_gui(port: int = 3000, no_browser: bool = False, workspace: str = None)
     server.priority_queue = priority_queue
     server.sse_bus = sse_bus
     server.executor = executor
+    if os.environ.get("KOAN_PRODUCT_INBOX_SMOKE") == "1":
+        from product_inbox_smoke import ProductInboxSmokeModelRefused
+        try:
+            mind.tools.reflections.start()
+        except ProductInboxSmokeModelRefused as exc:
+            log.warn("product-smoke", str(exc))
+    else:
+        mind.tools.reflections.start()
+    mind.tools.activity_monitor.start()
+    executor.start()
+
+    runtime_health_monitor = None
+    try:
+        from runtime_health import RuntimeHealthMonitor
+
+        runtime_health_monitor = RuntimeHealthMonitor(
+            mind=mind,
+            server=server,
+            executor=executor,
+            interval_seconds=10.0,
+        )
+        server.runtime_health_monitor = runtime_health_monitor
+    except Exception as e:
+        log.warn("runtime_health", f"monitor failed to start: {e}")
+        server.runtime_health_monitor = None
 
     connection_health_monitor = None
     try:
@@ -3781,6 +4755,12 @@ def start_gui(port: int = 3000, no_browser: bool = False, workspace: str = None)
         server.beta_feedback_batcher = None
 
     url = f"http://localhost:{port}"
+    try:
+        from relay_http_tunnel import publish_gui_port
+
+        publish_gui_port(mind.tools.data_root, port)
+    except Exception as e:
+        log.warn("gui", f"gui port publish failed: {e}")
     log.ok("gui", f"GUI доступен: {url}")
     _safe_print(f"  ✓ GUI доступен: {url}")
     _safe_print("  Ctrl+C для остановки\n")
@@ -3810,7 +4790,11 @@ def start_gui(port: int = 3000, no_browser: bool = False, workspace: str = None)
         webbrowser.open(url)
 
     try:
-        server.serve_forever()
+        if runtime_health_monitor is not None:
+            from runtime_health import serve_forever_with_health
+            serve_forever_with_health(server, runtime_health_monitor)
+        else:
+            server.serve_forever()
     except KeyboardInterrupt:
         _safe_print("\n  Остановка GUI (Ctrl+C)...")
     except Exception as e:
@@ -3820,6 +4804,10 @@ def start_gui(port: int = 3000, no_browser: bool = False, workspace: str = None)
     except BaseException as e:
         _safe_print(f"\n  ⚠ GUI: BaseException: {type(e).__name__}: {e}")
     finally:
+        graph_autobuild_stop.set()
+        if publisher is not None and not publisher.close():
+            log.warn('gui', 'Production Body cleanup pending; original owners retained')
+        close_managed_images()
         _safe_print("  Остановка GUI...")
         if tray:
             try:
@@ -3837,6 +4825,11 @@ def start_gui(port: int = 3000, no_browser: bool = False, workspace: str = None)
         except Exception:
             pass
         try:
+            from gui_handlers.body_services import shutdown_body_switches
+            shutdown_body_switches(server)
+        except Exception:
+            pass
+        try:
             executor.stop()
         except Exception:
             pass
@@ -3849,17 +4842,22 @@ def start_gui(port: int = 3000, no_browser: bool = False, workspace: str = None)
         except Exception:
             pass
         try:
+            import eyes_context
+            eyes_context.stop()
+        except Exception:
+            pass
+        try:
             mind.tools.feed.stop()
         except Exception:
             pass
         try:
-            from runtime_shutdown import shutdown_runtime
+            from runtime_shutdown import shutdown_runtime_with_retry
 
-            shutdown_runtime(mind)
+            shutdown_runtime_with_retry(mind)
         except Exception:
             pass
         try:
-            server.shutdown()
+            _close_http_server_after_loop(server)
         except Exception:
             pass
         log.close()
@@ -3867,9 +4865,5 @@ def start_gui(port: int = 3000, no_browser: bool = False, workspace: str = None)
 
 
 if __name__ == "__main__":
-    import argparse
-    parser = argparse.ArgumentParser(description="Koan GUI Server")
-    parser.add_argument("--port", type=int, default=3000, help="Port (default: 3000)")
-    parser.add_argument("--no-browser", action="store_true", help="Don't open browser")
-    args = parser.parse_args()
-    start_gui(port=args.port, no_browser=args.no_browser)
+    start_gui(port=args.port, no_browser=args.no_browser, allow_lan=args.allow_lan,
+              managed_body_images=args.managed_body_images)

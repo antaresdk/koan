@@ -27,3 +27,11 @@ This project depends on third-party open-source software at runtime (for
 example, a local LLM runtime such as Ollama and various Python packages). Each
 such component remains under its own license. See the dependency manifests
 (requirements files) and the upstream projects for their respective notices.
+
+-------------------------------------------------------------------------------
+Third-party code
+-------------------------------------------------------------------------------
+
+This product includes code copied and adapted from third-party projects.
+See source/src/mind/third_party/NOTICES.md for origins, copyright notices,
+modifications, and complete MIT, BSD and Apache license texts.

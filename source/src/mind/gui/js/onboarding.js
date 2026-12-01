@@ -2,9 +2,15 @@ const onboardingMgr = {
   state: null,
   wizardStep: 1,
   _escapeHandler: null,
+  _returnFocus: null,
+  _autoOpenHandled: false,
+  _busy: false,
+  error: '',
+  firstTask: '',
+  formDraft: {},
   labels: {
     not_configured: 'не настроено',
-    model_ready: 'модель готова',
+    model_ready: 'связь с провайдером проверена',
     channel_connected: 'канал подключён',
     read_ok: 'чтение работает',
     send_ok: 'отправка готова',
@@ -13,13 +19,18 @@ const onboardingMgr = {
   async load() {
     try {
       const res = await fetch('/api/onboarding/state');
-      if (!res.ok) throw new Error('onboarding state unavailable');
+      if (!res.ok) throw new Error('Не удалось загрузить настройки. Повторите попытку.');
       this.state = await res.json();
       this.renderChip();
       this.renderPanel();
+      if (!this._autoOpenHandled) {
+        this._autoOpenHandled = true;
+        if (!this.state.completed) this.openPanel();
+      }
     } catch (_e) {
-      this.state = null;
+      this.error = 'Не удалось загрузить настройки. Повторите попытку.';
       this.renderChip();
+      this.renderPanel();
     }
   },
   renderChip() {
@@ -27,7 +38,7 @@ const onboardingMgr = {
     if (!host) return;
     const existing = document.getElementById('onboardingChip');
     const state = this.state || { readiness_state: 'not_configured', completed: false };
-    const label = this.labels[state.readiness_state] || state.readiness_state || 'onboarding';
+    const label = this.labels[state.readiness_state] || state.readiness_state || 'Настройка Koan';
     const chip = existing || document.createElement('button');
     chip.id = 'onboardingChip';
     chip.type = 'button';
@@ -43,7 +54,7 @@ const onboardingMgr = {
       overlay = document.createElement('div');
       overlay.id = 'onboardingOverlay';
       overlay.className = 'onboarding-overlay';
-      overlay.innerHTML = '<div class="onboarding-panel"><div class="onboarding-panel-head"><strong>Настройка Koan</strong><button type="button" id="onboardingCloseBtn">Закрыть</button></div><div id="onboardingPanelBody"></div></div>';
+      overlay.innerHTML = '<div class="onboarding-panel" role="dialog" aria-modal="true" aria-labelledby="onboardingPanelTitle"><div class="onboarding-panel-head"><div><strong id="onboardingPanelTitle">Настройка Koan</strong><span id="onboardingStepPosition"></span><div class="onboarding-position" aria-hidden="true"><span></span><span></span><span></span></div></div><button type="button" id="onboardingCloseBtn">Закрыть</button></div><div id="onboardingPanelBody"></div></div>';
       document.body.appendChild(overlay);
       overlay.addEventListener('click', (event) => {
         if (event.target === overlay) this.closePanel();
@@ -52,7 +63,12 @@ const onboardingMgr = {
       this._bindEscape();
     }
     const body = document.getElementById('onboardingPanelBody');
-    if (!body || !this.state) return;
+    if (!body) return;
+    this.captureDraft();
+    if (!this.state) {
+      body.innerHTML = `<p role="alert">${this.attr(this.error || 'Настройки ещё не загружены')}</p><button type="button" onclick="onboardingMgr.load()">Повторить</button>`;
+      return;
+    }
     const steps = this.state.steps || [];
     const model = this.stepData('model');
     const contours = this.stepData('contours');
@@ -68,14 +84,22 @@ const onboardingMgr = {
     const conscious = weakSlots.conscious || {};
     const subconscious = weakSlots.subconscious || {};
     body.innerHTML = `
-      <div class="onboarding-readiness">${this.labels[this.state.readiness_state] || this.state.readiness_state}</div>
-      <nav class="onboarding-wizard-nav" aria-label="Шаги настройки">
-        <button type="button" class="onboarding-wizard-tab active" data-step="1" onclick="onboardingMgr.showWizardStep(1)">1. Мозг Koan</button>
-        <button type="button" class="onboarding-wizard-tab" data-step="2" onclick="onboardingMgr.showWizardStep(2)">2. Общение</button>
-        <button type="button" class="onboarding-wizard-tab" data-step="3" onclick="onboardingMgr.showWizardStep(3)">3. Первое задание</button>
-      </nav>
-      <div class="onboarding-wizard-step" data-step="1">
-        <p class="onboarding-wizard-lead">Выберите провайдера и проверьте, что модель отвечает.</p>
+      <aside class="onboarding-sidebar">
+        <p class="onboarding-sidebar-title">Начнём с основ</p>
+        <nav class="onboarding-wizard-nav" aria-label="Шаги настройки">
+          <button type="button" class="onboarding-wizard-tab active" data-step="1" aria-controls="onboardingStep1" onclick="onboardingMgr.showWizardStep(1, true)"><span class="onboarding-step-number" aria-hidden="true">1</span><span>Мозг Koan</span></button>
+          <button type="button" class="onboarding-wizard-tab" data-step="2" aria-controls="onboardingStep2" onclick="onboardingMgr.showWizardStep(2, true)"><span class="onboarding-step-number" aria-hidden="true">2</span><span>Общение</span></button>
+          <button type="button" class="onboarding-wizard-tab" data-step="3" aria-controls="onboardingStep3" onclick="onboardingMgr.showWizardStep(3, true)"><span class="onboarding-step-number" aria-hidden="true">3</span><span>Первое задание</span></button>
+        </nav>
+        <p class="onboarding-sidebar-note">Обязательна только проверка модели. Каналы и остальные настройки можно добавить позже.</p>
+      </aside>
+      <div class="onboarding-content">
+      <p id="onboardingError" role="alert">${this.attr(this.error)}</p>
+      <div class="onboarding-readiness">${this.attr(this.labels[this.state.readiness_state] || this.state.readiness_state)}</div>
+      <div class="onboarding-wizard-step" data-step="1" id="onboardingStep1" aria-labelledby="onboardingStepTitle1">
+        <h2 id="onboardingStepTitle1" tabindex="-1">Мозг Koan</h2>
+        <p class="onboarding-wizard-lead">Выберите провайдера и проверьте связь с выбранным сервером. Проверка не загружает модель.</p>
+        <section class="onboarding-form-card">
         <div class="onboarding-fields">
           <label><span>Провайдер</span><select id="onboardingModelProvider">
             <option value="ollama" ${this.selected(model.provider, 'ollama')}>Ollama</option>
@@ -84,6 +108,7 @@ const onboardingMgr = {
         </div>
         <p class="onboarding-wizard-hint">Рекомендуем <code>qwen3.5:9b</code> — она же служит визуальной (vision) моделью, поэтому одной модели хватает и для чата, и для распознавания экрана. Установка: <code>ollama pull qwen3.5:9b</code></p>
         <button type="button" class="onboarding-primary" onclick="onboardingMgr.saveModel()">Проверить</button>
+        <button type="button" class="onboarding-secondary" onclick="onboardingMgr.openModelSettings()">Открыть настройки моделей</button>
         <details class="onboarding-details">
           <summary>Дополнительно</summary>
           <div class="onboarding-fields">
@@ -92,6 +117,7 @@ const onboardingMgr = {
             <label><span>API-ключ</span><input id="onboardingModelApiKey" type="password" autocomplete="off" value=""></label>
           </div>
         </details>
+        </section>
         <details class="onboarding-details onboarding-expert">
           <summary>Для опытных</summary>
           <div class="onboarding-fields">
@@ -103,11 +129,14 @@ const onboardingMgr = {
           <button type="button" class="onboarding-secondary" onclick="onboardingMgr.saveContours()">Сохранить контуры</button>
         </details>
         <div class="onboarding-wizard-footer">
-          <button type="button" class="onboarding-secondary" onclick="onboardingMgr.showWizardStep(2)">Далее →</button>
+          <button type="button" class="onboarding-secondary" onclick="onboardingMgr.showWizardStep(2, true)">Далее →</button>
         </div>
       </div>
-      <div class="onboarding-wizard-step onboarding-wizard-hidden" data-step="2">
-        <p class="onboarding-wizard-lead">Подключите каналы, через которые Koan будет общаться.</p>
+      <div class="onboarding-wizard-step onboarding-wizard-hidden" data-step="2" id="onboardingStep2" aria-labelledby="onboardingStepTitle2">
+        <h2 id="onboardingStepTitle2" tabindex="-1">Общение</h2>
+        <p class="onboarding-wizard-hint">${this.attr(this.state.stand_notice || '')}</p>
+        <div id="onboardingConnectionList"></div>
+        <p class="onboarding-wizard-lead">Подключите каналы, через которые Koan будет общаться. Этот шаг можно пропустить.</p>
         <section class="onboarding-channel-card">
           <h3>Telegram</h3>
           <div class="onboarding-kv"><span>Статус</span><strong>${this.attr(telegram.connection_status || 'ожидание')}</strong></div>
@@ -151,32 +180,44 @@ const onboardingMgr = {
           </div>
         </details>
         <div class="onboarding-wizard-footer">
-          <button type="button" class="onboarding-secondary" onclick="onboardingMgr.showWizardStep(1)">← Назад</button>
-          <button type="button" class="onboarding-secondary" onclick="onboardingMgr.showWizardStep(3)">Далее →</button>
+          <button type="button" class="onboarding-secondary" onclick="onboardingMgr.showWizardStep(1, true)">← Назад</button>
+          <button type="button" class="onboarding-secondary" onclick="onboardingMgr.showWizardStep(3, true)">Продолжить без новых подключений →</button>
         </div>
       </div>
-      <div class="onboarding-wizard-step onboarding-wizard-hidden" data-step="3">
-        <p class="onboarding-wizard-lead">Попробуйте первый сценарий — Koan подставит пример в чат.</p>
+      <div class="onboarding-wizard-step onboarding-wizard-hidden" data-step="3" id="onboardingStep3" aria-labelledby="onboardingStepTitle3">
+        <h2 id="onboardingStepTitle3" tabindex="-1">Первое задание</h2>
+        <p class="onboarding-wizard-lead">Введите первое задание. После завершения оно останется черновиком в чате.</p>
+        <section class="onboarding-form-card">
         <div class="onboarding-fields">
-          <label class="onboarding-check"><input id="onboardingStoreLocal" type="checkbox" ${privacy.store_conversations_locally !== false ? 'checked' : ''}><span>Хранить переписку локально</span></label>
+          <label><span>Первое задание</span><textarea id="onboardingFirstTask" placeholder="Что вы хотите поручить Koan?"></textarea></label>
+          <label class="onboarding-check"><input id="onboardingStoreLocal" type="checkbox" ${privacy.store_conversations_locally === true ? 'checked' : ''}><span>Хранить переписку локально</span></label>
           <label class="onboarding-check"><input id="onboardingShareFeedback" type="checkbox" ${privacy.share_beta_feedback ? 'checked' : ''}><span>Отправлять отзыв бета-версии</span></label>
           <label class="onboarding-check"><input id="onboardingDiagnostics" type="checkbox" ${privacy.allow_diagnostics_bundle ? 'checked' : ''}><span>Разрешить диагностический пакет</span></label>
         </div>
         <button type="button" class="onboarding-secondary" onclick="onboardingMgr.savePrivacy()">Сохранить приватность</button>
-        <button type="button" class="onboarding-primary onboarding-try-btn" onclick="onboardingMgr.tryFirstWorkflow()">Попробовать</button>
+        <button type="button" class="onboarding-primary onboarding-try-btn" id="onboardingCompleteBtn" onclick="onboardingMgr.tryFirstWorkflow()">Завершить настройку и перейти к заданию</button>
+        </section>
+        <details class="onboarding-details onboarding-checklist"><summary>Состояние настройки</summary>
         <div class="onboarding-steps onboarding-steps-compact">
           ${steps.map((step) => `
             <div class="onboarding-step ${step.status}">
-              <span>${step.title}</span>
-              <strong>${step.status}</strong>
+              <span>${this.attr(({model:'Модель',contours:'Контуры',data_root:'Папка данных',privacy:'Приватность',telegram:'Telegram',satellite_contacts:'Контакты телефона',email:'Почта',target_refresh:'Проверка чтения',test_send:'Проверка отправки',try_workflow:'Первое задание'})[step.key] || 'Настройка')}</span>
+              <strong>${({complete:'сохранено',in_progress:'требует проверки',pending:'не настроено'})[step.status] || 'не настроено'}</strong>
             </div>`).join('')}
         </div>
+        </details>
         <div class="onboarding-wizard-footer">
-          <button type="button" class="onboarding-secondary" onclick="onboardingMgr.showWizardStep(2)">← Назад</button>
+          <button type="button" class="onboarding-secondary" onclick="onboardingMgr.showWizardStep(2, true)">← Назад</button>
         </div>
       </div>
+      </div>
     `;
+    for (const [id, value] of Object.entries(this.formDraft)) {
+      const field = document.getElementById(id);
+      if (field) { if (field.type === 'checkbox') field.checked = value; else field.value = value; }
+    }
     this.showWizardStep(this.wizardStep || 1);
+    this.setBusy(this._busy);
   },
   stepData(key) {
     const steps = (this.state && this.state.steps) || [];
@@ -196,6 +237,11 @@ const onboardingMgr = {
       .replaceAll('"', '&quot;')
       .replaceAll('<', '&lt;')
       .replaceAll('>', '&gt;');
+  },
+  openModelSettings() {
+    this.captureDraft();
+    this.closePanel();
+    if (typeof switchTab === 'function') switchTab('settings');
   },
   async saveModel() {
     await this.saveStep('model', {
@@ -319,24 +365,63 @@ const onboardingMgr = {
     });
   },
   async saveStep(step, payload) {
-    const res = await fetch('/api/onboarding/step', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ step, payload }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok || data.ok === false) {
-      if (typeof showToast === 'function') showToast(data.error || 'Onboarding step failed', 'error');
+    if (this.state?.stand_notice) {
+      this.error = this.state.stand_notice;
+      this.renderPanel();
       return;
     }
-    this.state = data;
-    this.renderChip();
-    this.renderPanel();
+    if (this._busy) return;
+    this.captureDraft();
+    this.error = '';
+    this.setBusy(true);
+    try {
+      const res = await fetch('/api/onboarding/step', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ step, payload }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.ok === false) throw new Error(data.error || 'Не удалось сохранить настройки. Повторите попытку.');
+      this.state = data;
+      if (step === 'model' && !this.stepData('model').validated) {
+        this.error = this.stepData('model').validation_error || 'Связь с провайдером не подтверждена.';
+      }
+      this.renderChip();
+    } catch (error) {
+      this.error = error.message || 'Ошибка сети. Повторите попытку.';
+    } finally {
+      this.setBusy(false);
+      this.renderPanel();
+    }
+  },
+  captureDraft() {
+    document.querySelectorAll('#onboardingPanelBody input, #onboardingPanelBody select, #onboardingPanelBody textarea').forEach((field) => {
+      if (field.id && field.type !== 'password') this.formDraft[field.id] = field.type === 'checkbox' ? field.checked : field.value;
+    });
+    this.firstTask = this.formDraft.onboardingFirstTask || '';
+  },
+  setBusy(busy) {
+    this._busy = busy;
+    document.querySelectorAll('#onboardingPanelBody button').forEach((button) => { button.disabled = busy; });
   },
   _bindEscape() {
     if (this._escapeHandler) return;
     this._escapeHandler = (event) => {
-      if (event.key === 'Escape') this.closePanel();
+      const overlay = document.getElementById('onboardingOverlay');
+      if (!overlay?.classList.contains('visible')) return;
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        this.closePanel();
+      }
+      if (event.key === 'Tab') {
+        const controls = [...overlay.querySelectorAll('button, input:not([type="hidden"]), select, textarea, summary, [tabindex="0"]')]
+          .filter(el => !el.disabled && el.getClientRects().length);
+        const first = controls[0], last = controls[controls.length - 1];
+        const index = controls.indexOf(document.activeElement);
+        if (index < 0 || (event.shiftKey ? document.activeElement === first : document.activeElement === last)) {
+          event.preventDefault();
+          (event.shiftKey ? last : first)?.focus();
+        }
+      }
     };
     document.addEventListener('keydown', this._escapeHandler);
   },
@@ -345,7 +430,8 @@ const onboardingMgr = {
     document.removeEventListener('keydown', this._escapeHandler);
     this._escapeHandler = null;
   },
-  showWizardStep(step) {
+  showWizardStep(step, focus = false) {
+    if (![1, 2, 3].includes(step)) return;
     this.wizardStep = step;
     const root = document.getElementById('onboardingPanelBody');
     if (!root) return;
@@ -353,26 +439,64 @@ const onboardingMgr = {
       el.classList.toggle('onboarding-wizard-hidden', String(el.dataset.step) !== String(step));
     });
     root.querySelectorAll('.onboarding-wizard-tab').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.step === String(step));
+      const active = btn.dataset.step === String(step);
+      btn.classList.toggle('active', active);
+      if (active) btn.setAttribute('aria-current', 'step');
+      else btn.removeAttribute('aria-current');
     });
+    const position = document.getElementById('onboardingStepPosition');
+    if (position) position.textContent = `Шаг ${step} из 3`;
+    document.querySelectorAll('.onboarding-position span').forEach((segment, index) => {
+      segment.classList.toggle('active', index === step - 1);
+    });
+    if (step === 2 && typeof connectionMgr !== 'undefined') connectionMgr.load();
+    if (focus) {
+      document.getElementById(`onboardingStepTitle${step}`)?.focus({preventScroll: true});
+      const content = root.querySelector('.onboarding-content');
+      if (content) content.scrollTop = 0;
+    }
   },
   openPanel() {
+    const previous = document.activeElement;
     this.renderPanel();
     const overlay = document.getElementById('onboardingOverlay');
-    if (overlay) overlay.classList.add('visible');
+    if (overlay && !overlay.classList.contains('visible')) {
+      this._returnFocus = previous;
+      overlay.classList.add('visible');
+      document.getElementById(`onboardingStepTitle${this.wizardStep}`)?.focus({preventScroll: true});
+    }
     this._bindEscape();
   },
   closePanel() {
     const overlay = document.getElementById('onboardingOverlay');
     if (overlay) overlay.classList.remove('visible');
     this._unbindEscape();
+    if (this._returnFocus?.isConnected) this._returnFocus.focus({preventScroll: true});
+    this._returnFocus = null;
   },
-  tryFirstWorkflow() {
-    const input = document.getElementById('input');
-    if (!input) return;
-    input.value = 'спроси Марка, дошли ли деньги';
-    input.focus();
-    if (typeof autoResize === 'function') autoResize(input);
-    this.closePanel();
+  async tryFirstWorkflow() {
+    if (this._busy) return;
+    this.captureDraft();
+    this.error = '';
+    this.setBusy(true);
+    try {
+      const res = await fetch('/api/onboarding/complete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.ok !== true || data.completed !== true) throw new Error(data.error || 'Сначала проверьте выбранный провайдер модели. Затем повторите завершение.');
+      this.state = data;
+      this.renderChip();
+      const input = document.getElementById('input');
+      if (input) {
+        const task = this.firstTask.trim();
+        if (task) input.value = input.value.trim() ? `${input.value}\n\n${task}` : task;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        if (typeof autoResize === 'function') autoResize(input);
+      }
+      this.closePanel();
+      input?.focus();
+    } catch (error) {
+      this.error = error.message || 'Ошибка сети. Повторите попытку.';
+      this.renderPanel();
+    } finally { this.setBusy(false); }
   },
 };

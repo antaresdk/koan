@@ -34,17 +34,22 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import os
 import threading
 import time
 import urllib.error
 import urllib.request
-from typing import Callable, Dict, Optional
+from pathlib import Path
+from typing import Callable, Dict, List, Optional
 
 log = logging.getLogger("relay.http_tunnel")
 
-# Local Koan gui_server. Hardcoded to localhost so we never accidentally
-# tunnel arbitrary external hosts.
-_LOCAL_BASE = "http://127.0.0.1:3000"
+# Fallback when discovery fails (legacy default).
+_DEFAULT_GUI_PORT = 3000
+_LOCAL_BASE_CACHE: Optional[str] = None
+_LOCAL_BASE_LOCK = threading.Lock()
+
+GUI_PORT_FILENAME = "gui_port"
 
 # Per-request cap. The Satellite WebView is expected to time out faster on
 # its end; this is just a server-side safety net.
@@ -69,6 +74,121 @@ type and ships it over WS. ``msg_id`` may be ``None`` to auto-generate.
 """
 
 
+def publish_gui_port(data_root: str | Path, port: int) -> None:
+    """Persist the active ``gui_server`` port for HTTP-tunnel discovery."""
+    try:
+        root = Path(data_root)
+        runtime_dir = root / "_runtime"
+        runtime_dir.mkdir(parents=True, exist_ok=True)
+        (runtime_dir / GUI_PORT_FILENAME).write_text(str(int(port)), encoding="utf-8")
+    except Exception as exc:
+        log.warning("failed to publish gui port %s: %s", port, exc)
+
+
+def _candidate_data_roots() -> List[Path]:
+    roots: List[Path] = []
+    seen: set[str] = set()
+
+    def _add(path: Path) -> None:
+        key = str(path.resolve())
+        if key in seen:
+            return
+        seen.add(key)
+        if path.is_dir():
+            roots.append(path)
+
+    for env_name in ("KOAN_DATA_ROOT", "KOAN_PRIMARY_ROOT"):
+        raw = os.environ.get(env_name, "").strip()
+        if raw:
+            _add(Path(raw))
+
+    mind_dir = Path(__file__).resolve().parent
+    for rel in (
+        "../../smoke_live_data",
+        "../../data",
+        "../../../data",
+        "../../../../build/data",
+        "../../../../data",
+    ):
+        _add((mind_dir / rel).resolve())
+    _add(Path("data").resolve())
+    return roots
+
+
+def _probe_gui_base(base: str, timeout_s: float = 0.4) -> bool:
+    url = base.rstrip("/") + "/api/status"
+    try:
+        req = urllib.request.Request(url, method="GET")
+        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+            return int(getattr(resp, "status", 0) or 0) == 200
+    except Exception:
+        return False
+
+
+def _read_port_file(root: Path) -> Optional[int]:
+    port_file = root / "_runtime" / GUI_PORT_FILENAME
+    if not port_file.is_file():
+        return None
+    try:
+        value = int(port_file.read_text(encoding="utf-8").strip())
+        return value if value > 0 else None
+    except Exception:
+        return None
+
+
+def _ports_to_probe() -> List[int]:
+    ports: List[int] = []
+    seen: set[int] = set()
+
+    def _add(value: Optional[int]) -> None:
+        if not value or value in seen:
+            return
+        seen.add(value)
+        ports.append(value)
+
+    env_port = os.environ.get("KOAN_GUI_PORT", "").strip()
+    if env_port.isdigit():
+        _add(int(env_port))
+
+    for root in _candidate_data_roots():
+        _add(_read_port_file(root))
+
+    _add(_DEFAULT_GUI_PORT)
+    return ports
+
+
+def _discover_local_base() -> str:
+    for port in _ports_to_probe():
+        base = f"http://127.0.0.1:{port}"
+        if _probe_gui_base(base):
+            return base
+    return f"http://127.0.0.1:{_DEFAULT_GUI_PORT}"
+
+
+def _local_base() -> str:
+    global _LOCAL_BASE_CACHE
+    with _LOCAL_BASE_LOCK:
+        if _LOCAL_BASE_CACHE and _probe_gui_base(_LOCAL_BASE_CACHE):
+            return _LOCAL_BASE_CACHE
+        discovered = _discover_local_base()
+        if _probe_gui_base(discovered):
+            _LOCAL_BASE_CACHE = discovered
+            log.info("gui_server base for http-tunnel: %s", discovered)
+            return discovered
+        _LOCAL_BASE_CACHE = discovered
+        log.warning(
+            "gui_server not reachable at %s; tunnel requests may fail",
+            discovered,
+        )
+        return discovered
+
+
+def invalidate_local_base_cache() -> None:
+    global _LOCAL_BASE_CACHE
+    with _LOCAL_BASE_LOCK:
+        _LOCAL_BASE_CACHE = None
+
+
 def _is_allowed(path: str) -> bool:
     return any(path.startswith(prefix) for prefix in _ALLOWED_PREFIXES)
 
@@ -76,7 +196,7 @@ def _is_allowed(path: str) -> bool:
 def _build_url(path: str) -> str:
     if not path.startswith("/"):
         path = "/" + path
-    return _LOCAL_BASE + path
+    return _local_base().rstrip("/") + path
 
 
 def _send_response(
@@ -189,6 +309,15 @@ def handle_http_request(msg: dict, send: SendEnvelope) -> None:
             )
             _send_response(
                 send, sender, request_id, status, response_headers, response_body
+            )
+        except (urllib.error.URLError, ConnectionError, TimeoutError, OSError) as exc:
+            invalidate_local_base_cache()
+            log.warning("http_request transport error path=%s: %s", path, exc)
+            _send_response(
+                send, sender, request_id, 502,
+                {"Content-Type": "text/plain"},
+                str(exc).encode("utf-8"),
+                error=str(exc),
             )
         except Exception as exc:
             log.exception("http_request failed path=%s: %s", path, exc)

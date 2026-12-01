@@ -231,32 +231,22 @@ _BACKGROUND_MODES: list[ModeDescriptor] = [
         "goals_planner", "🎯 Планировщик целей", "🎯", "background",
         "_do_goals_planner", "programmatic",
     ),
-]
-
-_RESOURCE_GRAPH_MODES: list[ModeDescriptor] = [
-    ModeDescriptor(
-        "resource_graph_task", "🕸 Задачи графа ресурсов", "🕸", "background",
-        "_do_resource_graph_task", "agent",
-    ),
     ModeDescriptor(
         "device_learn", "📱 Изучение устройства", "📱", "background",
         "_do_device_learn", "programmatic",
-    ),
-    ModeDescriptor(
-        "resource_learn", "🕸 Изучение ресурсов", "🕸", "background",
-        "_do_resource_learn", "programmatic",
     ),
 ]
 
 _SPECIAL_MODES: list[ModeDescriptor] = [
     ModeDescriptor("vision_llm", "👁 Vision LLM",            "👁", "special"),
+    # Recognition and verdict of the resource graph (РГ-04): a profile with pictures, cloud or local.
+    ModeDescriptor("graph_model", "🗺 Модель графа",         "🗺", "special"),
 ]
 
 #: Полный каталог. Единственное место, куда добавляется новый режим.
 ASSIGNABLE_MODES: list[ModeDescriptor] = [
     *_CHAT_MODES,
     *_BACKGROUND_MODES,
-    *_RESOURCE_GRAPH_MODES,
     *_SPECIAL_MODES,
 ]
 
@@ -279,7 +269,6 @@ _MODE_ACTIVITY_OVERRIDES: dict[str, dict[str, str]] = {
     "channel_sync": {"busy_label": "📬 Синхронизация каналов", "activity_icon": "📬"},
     "device_patterns": {"busy_label": "📊 Паттерны устройства", "activity_icon": "📊"},
     "device_learn": {"busy_label": "📱 Изучает устройство", "activity_icon": "📱"},
-    "resource_learn": {"busy_label": "🕸 Изучает ресурсы", "activity_icon": "🕸"},
     "recipe_builder": {"busy_label": "🧪 Сборщик рецептов", "activity_icon": "🧪"},
 }
 
@@ -370,7 +359,7 @@ MODE_REGISTRY = ModeRegistry()
 # Регистрация всех engine-dispatched режимов из единого каталога.
 # default_contour выводится из classify_contour(mode=...) — единый
 # источник правды для mode→contour mapping (см. koan_contour.py).
-for _d in [*_BACKGROUND_MODES, *_RESOURCE_GRAPH_MODES]:
+for _d in _BACKGROUND_MODES:
     MODE_REGISTRY.register(ModeHandler(
         mode=_d.id,
         handler_attr=_d.handler_attr,

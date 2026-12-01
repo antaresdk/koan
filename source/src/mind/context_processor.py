@@ -25,6 +25,8 @@ Koan Context Processor — обработка контекстных объек�
 """
 
 import json
+import os
+import tempfile
 import threading
 from datetime import datetime
 from pathlib import Path
@@ -250,20 +252,27 @@ class ContextStore:
                 log.warn("ctx_store", f"Error loading contexts: {e}")
         return []
 
-    def _save(self):
+    def _save(self, *, checked: bool = False):
         if len(self._contexts) > self.MAX_CONTEXTS:
             self._contexts = self._contexts[-self.MAX_CONTEXTS:]
         try:
-            self._file.write_text(
-                json.dumps(self._contexts, ensure_ascii=False),
-                encoding="utf-8",
-            )
+            # Replace only after the complete file is flushed. A failed write
+            # leaves the previous durable context store intact.
+            with tempfile.TemporaryDirectory(dir=self._dir) as staging:
+                pending = Path(staging) / "contexts.json"
+                pending.write_text(json.dumps(self._contexts, ensure_ascii=False), encoding="utf-8")
+                with pending.open("r+b") as handle:
+                    os.fsync(handle.fileno())
+                os.replace(pending, self._file)
         except Exception as e:
             log.warn("ctx_store", f"Error saving contexts: {e}")
+            if checked:
+                raise
 
     def create(self, source_type: str, source_id: Any,
                parent_ref: str = "", content_type: str = CONTENT_TEXT,
-               raw: Dict = None, processed_text: str = "") -> Dict:
+               raw: Dict = None, processed_text: str = "", *,
+               durable: bool = False, idempotent: bool = False) -> Dict:
         """Создать контекст.
 
         Args:
@@ -299,9 +308,22 @@ class ContextStore:
         }
 
         with self._lock:
+            if idempotent:
+                existing = next((c for c in self._contexts
+                    if c.get("source_type") == source_type and c.get("source_id") == source_id), None)
+                if existing is not None:
+                    return existing
+            prior_contexts = list(self._contexts)
+            prior_next_id = self._next_id
+            ctx["id"] = self._next_id
             self._next_id += 1
             self._contexts.append(ctx)
-            self._save()
+            try:
+                self._save(checked=durable)
+            except Exception:
+                self._contexts = prior_contexts
+                self._next_id = prior_next_id
+                raise
 
         status_label = "→ LLM queue" if needs_llm else "✓ ready"
         log.ok("ctx_store",
@@ -548,7 +570,8 @@ class ContextProcessor:
 
     def enqueue(self, source_type: str, source_id: Any,
                 parent_ref: str = "", content_type: str = CONTENT_TEXT,
-                raw: Dict = None, processed_text: str = "") -> Dict:
+                raw: Dict = None, processed_text: str = "", *,
+                durable: bool = False, idempotent: bool = False) -> Dict:
         """Создать контекст и поставить в очередь обработки.
 
         Данные сохраняются в ContextStore.
@@ -564,6 +587,8 @@ class ContextProcessor:
             content_type=content_type,
             raw=raw,
             processed_text=processed_text,
+            durable=durable,
+            idempotent=idempotent,
         )
         # Если нужна LLM — добавляем в стек очереди
         if ctx.get("context_status") == CTX_UNPROCESSED and self._ctx_stack is not None:

@@ -1,3 +1,7 @@
+"""Статический реестр встроенных оркестрационных возможностей для resource runtime.
+Определяет неизменяемые структуры `CapabilitySpec` и `Capability` с метаданными и recovery policy.
+Главная точка входа — класс `CapabilityRegistry`, предоставляющий предопределенные наборы capabilities.
+"""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -109,6 +113,15 @@ class CapabilityRegistry:
             side_effects=False,
             requires_approval=False,
             fallback_routes=("mailbox_channel", "resource_connector", "browser_mailbox"),
+        ),
+        "user_location": CapabilitySpec(
+            capability_id="user_location",
+            accepted_target_types=("device",),
+            packet_schema="context_packet.user_location.v1",
+            owner_module="mvp_runtime",
+            side_effects=False,
+            requires_approval=False,
+            fallback_routes=("resource_graph_view", "user_location_view", "activity_snapshot"),
         ),
         "add_email_channel": CapabilitySpec(
             capability_id="add_email_channel",

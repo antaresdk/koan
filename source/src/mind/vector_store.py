@@ -22,6 +22,9 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from logger import log
+from rank_fusion import rrf
+from core_store_owner import (CoreStoreUnavailable, _assert_admission_owned,
+                              _acquire_auxiliary_directory, _assert_auxiliary_owned)
 
 
 # ═══════════════════════════════════════════
@@ -549,7 +552,7 @@ class VectorStore:
 
     def __init__(self, store_dir: str):
         self._store_dir = Path(store_dir) / "_vectors"
-        self._store_dir.mkdir(parents=True, exist_ok=True)
+        self._owner_binding = None
 
         self._embedder = EmbeddingProvider()
         self._index: Optional[VectorIndex] = None
@@ -610,6 +613,31 @@ class VectorStore:
         if rag_autoindex is not None:
             self._autoindex = rag_autoindex
 
+        # Authenticate the actual writer and auxiliary directory before model work.
+        try:
+            from sqlite_store import KoanDatabase
+            from entity_store import EntityManager
+            if entity_manager is not None:
+                if not isinstance(entity_manager, EntityManager):
+                    raise CoreStoreUnavailable()
+                db = entity_manager.db
+                if not isinstance(db, KoanDatabase):
+                    raise CoreStoreUnavailable()
+                _assert_admission_owned(getattr(db, "_owner_admission", None))
+            else:
+                db = KoanDatabase(str(self._store_dir / "koan.db"))
+            self._owner_binding = _acquire_auxiliary_directory(
+                db._owner_admission, str(self._store_dir))
+            self._assert_owner_binding(recheck=True)
+            self._store_dir = Path(self._owner_binding.directory)
+        except CoreStoreUnavailable:
+            raise
+        except Exception as e:
+            log.warn("vector", f"VectorStore init error: {e}")
+            self._ready = False
+            return
+
+        self._assert_owner_binding(recheck=True)
         self._embedder.configure(
             ollama_url=ollama_url,
             model=self._embed_model,
@@ -617,19 +645,11 @@ class VectorStore:
             embed_base_url=embed_base_url,
             embed_api_key=embed_api_key,
         )
-
+        self._assert_owner_binding()
         self._entity_manager = entity_manager
 
-        # Используем общую KoanDatabase из EntityManager
         try:
-            if entity_manager and hasattr(entity_manager, 'db'):
-                db = entity_manager.db
-            else:
-                # Fallback: собственная БД (для тестов)
-                from sqlite_store import KoanDatabase
-                db_path = str(self._store_dir / "koan.db")
-                db = KoanDatabase(db_path)
-
+            self._assert_owner_binding(recheck=True)
             # Миграция из numpy файлов (один раз)
             db.migrate_from_json("", str(self._store_dir))
 
@@ -640,27 +660,38 @@ class VectorStore:
             self._ready = True
             log.ok("vector", f"VectorStore готов (model={self._embed_model}, "
                    f"docs={self._index.count()}) [SQLite]")
+        except CoreStoreUnavailable:
+            raise
         except Exception as e:
             log.warn("vector", f"VectorStore init error: {e}")
             self._ready = False
 
         # Регистрируем хуки в EntityManager
         if entity_manager and self._ready:
+            self._assert_owner_binding()
             self._register_hooks(entity_manager)
 
         # Инициализируем Topic Vocabulary (embeddings тем) в фоне
         if self._ready:
+            self._assert_owner_binding()
             t = threading.Thread(target=self._init_topic_vocabulary, daemon=True)
             t.start()
 
+    def _assert_owner_binding(self, *, recheck=False):
+        """Authenticate both retained records; release owner mutex before work."""
+        if self._owner_binding is not None:
+            _assert_auxiliary_owned(self._owner_binding, recheck=recheck)
+
     def _register_hooks(self, entity_manager):
         """Зарегистрировать хуки для автоиндексации сущностей."""
+        self._assert_owner_binding()
         for type_id in entity_manager.get_dynamic_types():
             if type_id in self._indexable_types:
                 self._register_type_hook(entity_manager, type_id)
 
     def _register_type_hook(self, entity_manager, type_id: str):
         """Зарегистрировать хуки для конкретного типа."""
+        self._assert_owner_binding()
         existing_hooks = {}
         if entity_manager.has_hooks(type_id):
             # Сохраняем существующие хуки (внешние менеджеры)
@@ -679,6 +710,8 @@ class VectorStore:
                     result = original_on_add(entry, **kwargs)
                     if result is None:
                         return None  # Менеджер отменил
+                except CoreStoreUnavailable:
+                    raise
                 except Exception:
                     pass
             # Индексируем (в фоне, чтобы не блокировать CRUD)
@@ -693,6 +726,8 @@ class VectorStore:
                     result = original_on_update(entry, **kwargs)
                     if result is None:
                         return None
+                except CoreStoreUnavailable:
+                    raise
                 except Exception:
                     pass
             # Переиндексируем
@@ -707,6 +742,8 @@ class VectorStore:
                     result = original_on_delete(entry_id, type_id_arg, **kwargs)
                     if result is False:
                         return False
+                except CoreStoreUnavailable:
+                    raise
                 except Exception:
                     pass
             # Удаляем из индекса
@@ -728,10 +765,15 @@ class VectorStore:
 
         def _do_index():
             try:
+                self._assert_owner_binding()
                 self._index_entry(type_id, entry)
+            except CoreStoreUnavailable:
+                log.warn("vector", "core-store-unavailable")
+                return
             except Exception as e:
                 log.warn("vector", f"Ошибка индексации {type_id}#{entry.get('id')}: {e}")
 
+        self._assert_owner_binding()
         t = threading.Thread(target=_do_index, daemon=True)
         t.start()
 
@@ -790,7 +832,9 @@ class VectorStore:
         if not text or len(text) < 10:
             return  # Слишком короткий текст — не индексируем
 
+        self._assert_owner_binding()
         embeddings = self._embedder.embed([text])
+        self._assert_owner_binding()
         if not embeddings or not embeddings[0]:
             return
 
@@ -844,7 +888,9 @@ class VectorStore:
             return self._fts_only_search(query, top_k=top_k, type_filter=type_filter)
 
         # ── Получаем embedding запроса (нужен для vector и hybrid) ──
+        self._assert_owner_binding()
         embeddings = self._embedder.embed([query])
+        self._assert_owner_binding()
         if not embeddings or not embeddings[0]:
             # Embedding недоступен — fallback на FTS5
             if mode == "hybrid":
@@ -917,6 +963,8 @@ class VectorStore:
                 fts_results = self._entity_manager.db.fts_search_global_scored(
                     query, top_k=fetch_k, type_filter=type_filter,
                 )
+            except CoreStoreUnavailable:
+                raise
             except Exception:
                 pass
 
@@ -966,11 +1014,12 @@ class VectorStore:
                 }
 
         # 4. Compute RRF score
-        for doc in docs.values():
-            doc["rrf_score"] = (
-                vec_w / (rrf_k + doc["vec_rank"]) +
-                txt_w / (rrf_k + doc["fts_rank"])
-            )
+        scores = rrf([
+            (vec_w, {key: doc["vec_rank"] for key, doc in docs.items()}),
+            (txt_w, {key: doc["fts_rank"] for key, doc in docs.items()}),
+        ], k=rrf_k)
+        for key, doc in docs.items():
+            doc["rrf_score"] = scores[key]
             # Нормализуем score для отображения: rrf_score → 0..1 диапазон
             # Max possible = vec_w/(rrf_k+1) + txt_w/(rrf_k+1)
             max_rrf = (vec_w + txt_w) / (rrf_k + 1)
@@ -991,6 +1040,8 @@ class VectorStore:
             fts_results = self._entity_manager.db.fts_search_global_scored(
                 query, top_k=top_k, type_filter=type_filter,
             )
+        except CoreStoreUnavailable:
+            raise
         except Exception as e:
             return {"success": False, "error": f"FTS поиск ошибка: {e}"}
 
@@ -1097,7 +1148,9 @@ class VectorStore:
             return {"success": True, "indexed": 0, "total": len(plugins)}
 
         # Embed batch
+        self._assert_owner_binding()
         embeddings = self._embedder.embed(batch_texts)
+        self._assert_owner_binding()
         if not embeddings:
             return {"success": False, "error": "Embedding failed", "total": len(plugins)}
 
@@ -1147,6 +1200,8 @@ class VectorStore:
             try:
                 result = self._entity_manager.list_entries(type_id, fields=["*"])
                 total += len(result.get("items", []))
+            except CoreStoreUnavailable:
+                raise
             except Exception:
                 pass
 
@@ -1158,6 +1213,8 @@ class VectorStore:
             try:
                 result = self._entity_manager.list_entries(type_id, fields=["*"])
                 entries = result.get("items", [])
+            except CoreStoreUnavailable:
+                raise
             except Exception as e:
                 log.warn("vector", f"Ошибка чтения {type_id}: {e}")
                 errors += 1
@@ -1209,7 +1266,9 @@ class VectorStore:
         if not texts:
             return 0
 
+        self._assert_owner_binding()
         embeddings = self._embedder.embed(texts)
+        self._assert_owner_binding()
         if not embeddings:
             return 0
 
@@ -1302,7 +1361,9 @@ class VectorStore:
 
         try:
             # Batch embed всех тем за один запрос
+            self._assert_owner_binding()
             embeddings = self._embedder.embed(TOPIC_VOCABULARY)
+            self._assert_owner_binding()
             if not embeddings:
                 log.warn("vector", "Topic Vocabulary: не удалось получить embeddings")
                 return
@@ -1317,6 +1378,9 @@ class VectorStore:
                 log.ok("vector", f"Topic Vocabulary: {count} тем проиндексировано")
             else:
                 log.warn("vector", "Topic Vocabulary: 0 тем проиндексировано")
+        except CoreStoreUnavailable:
+            log.warn("vector", "core-store-unavailable")
+            return
         except Exception as e:
             log.warn("vector", f"Topic Vocabulary init error: {e}")
 
@@ -1364,7 +1428,9 @@ class VectorStore:
         if not self._topic_embeddings or not self._ready:
             return []
 
+        self._assert_owner_binding()
         embeddings = self._embedder.embed([text[:MAX_TEXT_LENGTH]])
+        self._assert_owner_binding()
         if not embeddings or not embeddings[0]:
             return []
 
@@ -1397,7 +1463,9 @@ class VectorStore:
             query_embedding = self._topic_embeddings[tag]
         else:
             # Свободный текст — embed на лету
+            self._assert_owner_binding()
             embeddings = self._embedder.embed([tag.strip()[:MAX_TEXT_LENGTH]])
+            self._assert_owner_binding()
             if not embeddings or not embeddings[0]:
                 return {"success": False, "error": "Не удалось получить embedding для темы"}
             query_embedding = embeddings[0]
@@ -1451,6 +1519,8 @@ class VectorStore:
                             if key in data and data[key]:
                                 item["content"] = str(data[key])[:500]
                                 break
+            except CoreStoreUnavailable:
+                raise
             except Exception:
                 pass
 

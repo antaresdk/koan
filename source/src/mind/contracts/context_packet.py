@@ -1,3 +1,7 @@
+"""Определяет неизменяемые структуры `TargetRef` и `ContextPacket` для передачи контекста.
+Модуль обеспечивает строгую валидацию схемы и нормализацию данных при создании объектов.
+Главные точки входа: классы `TargetRef` и `ContextPacket`.
+"""
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence

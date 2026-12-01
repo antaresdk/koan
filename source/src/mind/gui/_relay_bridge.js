@@ -71,14 +71,10 @@
             if (!msgs) return;
             var sk = document.createElement('div');
             sk.id = 'koanRelayLoading';
-            sk.style.cssText = 'display:flex;flex-direction:column;align-items:center;justify-content:center;' +
-                'height:100%;min-height:200px;color:#888;font-size:14px;gap:12px;padding:24px;text-align:center;';
             sk.innerHTML =
-                '<div style="width:32px;height:32px;border:3px solid #333;border-top-color:#a78bfa;border-radius:50%;' +
-                'animation:koanSpin 1s linear infinite"></div>' +
+                '<div class="koan-relay-spinner"></div>' +
                 '<div>Подключение к Koan…</div>' +
-                '<div style="font-size:11px;color:#666">Туннель через Sangha Relay</div>' +
-                '<style>@keyframes koanSpin{to{transform:rotate(360deg)}}</style>';
+                '<div class="koan-relay-loading-note">Туннель через Sangha Relay</div>';
             msgs.appendChild(sk);
         } catch (e) { /* noop */ }
     }
@@ -155,23 +151,19 @@
         if (b) return b;
         b = document.createElement('div');
         b.id = 'koanOfflineBanner';
-        b.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:9999;' +
-            'background:#7f1d1d;color:#fff;padding:8px 12px;font-size:12px;' +
-            'display:flex;align-items:center;gap:8px;justify-content:center;' +
-            'box-shadow:0 2px 8px rgba(0,0,0,.3);font-family:-apple-system,Segoe UI,sans-serif;';
+        b.hidden = true;
         b.innerHTML =
-            '<span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#fca5a5;animation:koanPulse 1.4s ease-in-out infinite"></span>' +
-            '<span id="koanOfflineText">Нет связи с Koan Primary — повтор…</span>' +
-            '<style>@keyframes koanPulse{0%,100%{opacity:.4}50%{opacity:1}}</style>';
+            '<span class="koan-relay-offline-dot"></span>' +
+            '<span id="koanOfflineText">Нет связи с Koan Primary — повтор…</span>';
         if (document.body) document.body.appendChild(b);
         else document.addEventListener('DOMContentLoaded', function () { document.body.appendChild(b); });
         return b;
     }
-    function showOfflineBanner() { try { ensureOfflineBanner().style.display = 'flex'; } catch (_) {} }
+    function showOfflineBanner() { try { ensureOfflineBanner().hidden = false; } catch (_) {} }
     function hideOfflineBanner() {
         try {
             var b = document.getElementById('koanOfflineBanner');
-            if (b) b.style.display = 'none';
+            if (b) b.hidden = true;
         } catch (_) {}
     }
     function markTunnelSuccess() {

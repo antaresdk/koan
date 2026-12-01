@@ -1,4 +1,4 @@
-﻿"""
+"""
 VisionDescriber — универсальная система описания изображений через vision LLM.
 
 Любой скриншот или картинка в системе Koan должна обрабатываться
@@ -18,11 +18,15 @@ VisionDescriber — универсальная система описания �
 import base64 as _b64
 import io as _io
 import re as _re
+from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 from typing import Optional, Callable, List, Dict, Tuple
+from uuid import uuid4
 
 from logger import log
+from mind.autonomy.background_budget import FREE, limits
+from mind.block_refs import digest
 
 
 class VisionMode(str, Enum):
@@ -196,8 +200,8 @@ def bbox_center(box: Tuple[int, int, int, int]) -> Tuple[int, int]:
 def _image_size(b64: str) -> Tuple[int, int]:
     """Вернуть (width, height) изображения из base64."""
     try:
-        from PIL import Image
-        img = Image.open(_io.BytesIO(_b64.b64decode(b64)))
+        from mind.recorder.frames import derived_frame
+        img = derived_frame(_b64.b64decode(b64))
         return img.size
     except Exception:
         return (0, 0)
@@ -215,16 +219,18 @@ def downscale_b64(b64: str, max_dim: int = MAX_IMAGE_DIMENSION) -> str:
         base64-строка уменьшенного (или исходного) изображения.
     """
     try:
+        from mind.recorder.frames import derived_frame
         from PIL import Image
         raw = _b64.b64decode(b64)
-        img = Image.open(_io.BytesIO(raw))
+        descriptor = derived_frame(raw)
+        img = descriptor.view()
         w, h = img.size
         if w <= max_dim and h <= max_dim:
             return b64  # уже маленькое
         # Пропорциональное уменьшение
         ratio = min(max_dim / w, max_dim / h)
         new_w, new_h = int(w * ratio), int(h * ratio)
-        img = img.resize((new_w, new_h), Image.LANCZOS)
+        img = descriptor.view(spec={"size": (new_w, new_h), "resample": Image.LANCZOS})
         buf = _io.BytesIO()
         # JPEG значительно компактнее PNG — меньше tokens для vision LLM
         if img.mode == 'RGBA':
@@ -240,24 +246,41 @@ def downscale_b64(b64: str, max_dim: int = MAX_IMAGE_DIMENSION) -> str:
         return b64  # возвращаем как есть
 
 
+@dataclass(frozen=True)
+class _VisionSource:
+    data: bytes
+    scope: tuple
+    path: Optional[Path] = None
+    resolved: Optional[Path] = None
+
+    @classmethod
+    def from_path(cls, path, *, scope=("file",), data=None):
+        original = Path(path).absolute()
+        resolved = original.resolve(strict=True)
+        if not resolved.is_file():
+            raise ValueError("invalid_image_path")
+        return cls(resolved.read_bytes() if data is None else data, scope, original, resolved)
+
+    def current(self):
+        return self.path is None or (
+            self.path.resolve(strict=True) == self.resolved
+            and self.path.is_file()
+            and self.path.read_bytes() == self.data
+        )
+
+
 class VisionDescriber:
-    """Универсальный сервис описания изображений через vision LLM.
+    """Описание кадра через задачи шлюза с поздним выбором модели."""
 
-    Принимает get_vision_provider callback, который возвращает
-    (provider, model_name, compat) или None.
-    """
-
-    # Максимальная длина описания (символов)
     MAX_DESCRIPTION_LENGTH = 1500
 
-    def __init__(self, get_vision_provider: Callable = None):
-        """
-        Args:
-            get_vision_provider: fn() -> (provider, model, compat) | None
-                Callback для получения vision-capable провайдера.
-                Тот же паттерн что в self_review и resource_connector.
-        """
+    def __init__(self, get_vision_provider: Callable = None, *, get_settings=None, data_root=None):
         self._get_vision_provider = get_vision_provider
+        self._get_settings = get_settings
+        self._data_root = data_root
+
+    def _background_limits(self):
+        return limits(self._get_settings() if self._get_settings else None)
 
     def wire(self, *, get_vision_provider=_UNSET):
         """Refresh late-bound dependencies after the owning runtime is wired."""
@@ -265,178 +288,129 @@ class VisionDescriber:
             self._get_vision_provider = get_vision_provider
         return self
 
+    def _selection(self):
+        from mind.model_gateway import ModelSelection
+
+        if self._get_vision_provider is None:
+            return None
+        info = self._get_vision_provider()
+        if not info:
+            return None
+        provider, model, _compat = info
+        if getattr(provider, "provider_type", None) != "ollama":
+            return "local_only"
+        return ModelSelection(
+            provider,
+            {"endpoint": provider.base_url, "model": provider.model,
+             "keepalive": provider.keepalive},
+            options=provider.options, kind="ollama", model_name=model,
+            hourly_limit=self._background_limits()[FREE],
+        )
+
+    def _ask(self, task, sources, params, *, contour, purpose):
+        try:
+            from mind import model_gateway
+        except ImportError:
+            return None, {}
+        images = tuple(model_gateway.ImageInput(source.data) for source in sources)
+
+        def admit(requested):
+            if requested != images:
+                return "source_changed"
+            try:
+                if not all(source.current() for source in sources):
+                    return "source_changed"
+            except OSError:
+                return "source_changed"
+            return None
+
+        context = model_gateway.GatewayContext(
+            gateway=model_gateway.gateway_for(self._data_root), contour=contour, device="local",
+            scope=digest([source.scope for source in sources]), purpose=purpose,
+            resolve=self._selection, admit=admit, local_only=True,
+            settings=lambda: {"vision_background_budget": self._background_limits()},
+        )
+        result = model_gateway.ask(task, {
+            "item_id": uuid4().hex, "context": context, "images": images, "params": params,
+        })
+        if result["status"] == "accepted" and model_gateway.can_apply(result, context):
+            return result["value"], result["usage"]
+        return None, {}
+
     def describe(self, *,
                  image_path: str = None,
                  image_base64: str = None,
                  mode: VisionMode = VisionMode.STANDARD,
                  return_meta: bool = False,
                  user_prompt: str = None,
-                 max_dim: int = None):
-        """Описать содержимое изображения через vision LLM.
-
-        Args:
-            image_path:    Путь к файлу изображения (PNG/JPG)
-            image_base64:  Base64-строка изображения (без prefix)
-            mode:          Режим распознавания (VisionMode)
-            return_meta:   Если True — вернёт dict с text/bboxes/orig_size,
-                           иначе — только строку описания (обратная совместимость).
-            user_prompt:   Пользовательский промпт (заменяет авто-сгенерированный).
-
-        Returns:
-            str или dict. В dict ключи:
-              "text": полный ответ модели
-              "bboxes": [(x1,y1,x2,y2), ...] — пересчитаны в координаты оригинала
-              "orig_size": (w, h) исходного изображения
-              "mode": использованный режим
-              "usage": reported provider usage if available
-        """
-        empty = {
-            "text": "",
-            "bboxes": [],
-            "orig_size": (0, 0),
-            "mode": mode.value,
-            "usage": {},
-        }
-        if self._get_vision_provider is None:
-            return empty if return_meta else ""
-
-        # Получаем vision-capable провайдер
+                 max_dim: int = None,
+                 _source: _VisionSource = None):
+        """Вернуть описание или метаданные с bbox в координатах исходного кадра."""
+        mode = VisionMode(mode)
+        empty = dict(text="", bboxes=[], orig_size=(0, 0), mode=mode.value, usage={})
         try:
-            vision_info = self._get_vision_provider()
-        except Exception as e:
-            log.warn("vision_describer", f"Ошибка получения vision provider: {e}")
+            source = _source
+            if source is None and image_base64:
+                source = _VisionSource(_b64.b64decode(image_base64, validate=True), ("base64",))
+            elif source is None and image_path:
+                source = _VisionSource.from_path(image_path)
+        except (OSError, ValueError, TypeError):
+            source = None
+        if source is None:
             return empty if return_meta else ""
 
-        if not vision_info:
-            return empty if return_meta else ""
-
-        provider, model_name, compat = vision_info
-
-        # Получаем base64 из файла если нужно
-        b64 = image_base64
-        if not b64 and image_path:
-            try:
-                raw = Path(image_path).read_bytes()
-                b64 = _b64.b64encode(raw).decode()
-            except Exception as e:
-                log.warn("vision_describer",
-                         f"Не удалось прочитать {image_path}: {e}")
-                return empty if return_meta else ""
-
-        if not b64:
-            return empty if return_meta else ""
-
-        # Оригинальный размер (нужен для пересчёта bbox)
-        orig_w, orig_h = _image_size(b64)
-
-        # Уменьшаем изображение для ускорения prompt eval
-        b64 = downscale_b64(b64, max_dim=max_dim or MAX_IMAGE_DIMENSION)
-        scaled_w, scaled_h = _image_size(b64)
-
-        system_prompt = DESCRIBE_PROMPTS.get(mode, DESCRIBE_PROMPTS[VisionMode.STANDARD])
+        params = {"mode": mode.value}
         if user_prompt:
-            _user_prompt = user_prompt
-        elif mode in (VisionMode.LOCATE, VisionMode.FULL):
-            _user_prompt = (
-                f"Размер изображения: {scaled_w}×{scaled_h}. "
-                "Верни JSON с координатами в пикселях."
-            )
-        elif mode == VisionMode.DETAILED:
-            _user_prompt = "Извлеки всю видимую информацию по структуре выше."
-        elif mode == VisionMode.BRIEF:
-            _user_prompt = "Что на изображении? Кратко."
-        else:
-            _user_prompt = "Опиши подробно что видно на этом изображении."
-
-        try:
-            result = provider.generate_sync(
-                prompt=_user_prompt,
-                system=system_prompt,
-                images=[b64],
-            )
-            text = (result.get("response", "")
-                    if isinstance(result, dict) else str(result))
-            text = text.strip()
-        except Exception as e:
-            log.warn("vision_describer",
-                     f"Vision LLM error ({model_name}): {e}")
+            params["question"] = user_prompt
+        if max_dim:
+            params["max_dim"] = max_dim
+        value, usage = self._ask("vision.describe@1", (source,), params,
+                                 contour="vision", purpose="description")
+        if not value:
             return empty if return_meta else ""
+        if not return_meta:
+            return value["text"][:self.MAX_DESCRIPTION_LENGTH]
 
-        if not text:
-            return empty if return_meta else ""
-
-        bboxes: List[Tuple[int, int, int, int]] = []
-        if mode in (VisionMode.LOCATE, VisionMode.FULL) and orig_w and orig_h:
-            bboxes = parse_bboxes(
-                text,
-                source_w=scaled_w, source_h=scaled_h,
-                target_w=orig_w, target_h=orig_h,
-            )
-
-        usage: Dict[str, int] = {}
-        if isinstance(result, dict) and isinstance(result.get("usage"), dict):
-            usage = dict(result.get("usage") or {})
-
-        if return_meta:
-            return {
-                "text": text[:self.MAX_DESCRIPTION_LENGTH * 4],
-                "bboxes": bboxes,
-                "orig_size": (orig_w, orig_h),
-                "mode": mode.value,
-                "usage": usage,
-            }
-        return text[:self.MAX_DESCRIPTION_LENGTH]
+        counters = {key: usage.get(name) for key, name in (
+            ("prompt_tokens", "reported_input"), ("completion_tokens", "reported_output"),
+        ) if type(usage.get(name)) is int}
+        if len(counters) == 2:
+            counters["total_tokens"] = sum(counters.values())
+        return dict(text=value["text"], bboxes=[tuple(box) for box in value["bboxes"]],
+                    orig_size=tuple(value["orig_size"]), mode=value["mode"], usage=counters)
 
     def describe_many(self, *,
                       images_b64: List[str],
                       prompt: str,
                       system: str = None,
                       max_dim: int = None) -> str:
-        """Описать/сравнить несколько изображений одним вызовом.
-
-        Используется для задач сравнения (SmartLook.compare) и вообще любых
-        multi-image vision-запросов. Провайдеры (Ollama/OpenAI-compat) уже
-        поддерживают ``images=[...]`` нативно — мы просто прокидываем список.
-
-        Args:
-            images_b64: Список base64-строк (без prefix).
-            prompt:     Пользовательский промпт (что ответить модели).
-            system:     Системный промпт (если нужен).
-            max_dim:    Макс. размер каждого изображения (default
-                        MAX_IMAGE_DIMENSION).
-
-        Returns:
-            Текстовый ответ модели (строка, пустая при ошибке).
-        """
-        if self._get_vision_provider is None or not images_b64:
-            return ""
+        """Описать упорядоченный пакет изображений одним запросом."""
         try:
-            vision_info = self._get_vision_provider()
-        except Exception as e:
-            log.warn("vision_describer", f"Ошибка получения vision provider: {e}")
+            sources = tuple(_VisionSource(_b64.b64decode(b, validate=True), ("base64",))
+                            for b in images_b64 or ())
+        except (ValueError, TypeError):
             return ""
-        if not vision_info:
+        if not sources:
             return ""
-        provider, model_name, _compat = vision_info
+        question = f"{system}\n\n{prompt}" if system else prompt
+        params = {"question": question}
+        if max_dim:
+            params["max_dim"] = max_dim
+        value, _ = self._ask("vision.describe_many@1", sources, params,
+                             contour="vision", purpose="description")
+        return value["text"] if value else ""
 
-        md = max_dim or MAX_IMAGE_DIMENSION
-        scaled = [downscale_b64(b, max_dim=md) for b in images_b64 if b]
-        if not scaled:
-            return ""
 
-        try:
-            result = provider.generate_sync(
-                prompt=prompt,
-                system=system or "",
-                images=scaled,
-            )
-            text = (result.get("response", "")
-                    if isinstance(result, dict) else str(result))
-            return text.strip()
-        except Exception as e:
-            log.warn("vision_describer",
-                     f"Vision LLM error (describe_many, {model_name}): {e}")
-            return ""
+    def _compare(self, *, before, after, question=None, max_dim=None):
+        params = {}
+        if question:
+            params["question"] = question
+        if max_dim:
+            params["max_dim"] = max_dim
+        value, _ = self._ask("look.compare@1", (before, after), params,
+                             contour="look", purpose="compare")
+        return value
+
 
     def describe_screenshots(self, screenshots: list) -> List[Dict]:
         """Описать список скриншотов и вернуть контексты.

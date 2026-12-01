@@ -14,6 +14,7 @@ from .base import _validate_title, _make_title
 from action_context import build_reflect_context
 from action_executor import execute_action
 from action import Action
+from model_usage_owner import track_token_call
 
 
 class ReflectMixin:
@@ -158,6 +159,7 @@ class ReflectMixin:
         except Exception:
             return random.choice(topic_pool)
 
+    @track_token_call
     def _generate_reflection(self):
         """Сгенерировать размышление через StreamingExecutor."""
         topic = self._get_next_topic()

@@ -4,24 +4,6 @@ Koan Tools — константы.
 Встроенные категории инструментов (дефолт, не удаляются).
 """
 
-# Autonomy phase 2: канонический набор kind-ов, которые принимает live
-# SignalWindow, подключённый к ToolsManager. Перечислены ВСЕ источники, которые
-# сейчас умеют писать в общий поток: activity_monitor, runtime-наблюдения,
-# browser-зонд, host-perception модули (file_watch, inbox, calendar, wake_word,
-# edge_audio, edge_camera, screen_video) и hardware_health.
-LIVE_SIGNAL_KINDS: frozenset = frozenset({
-    "key_event",
-    "mouse_event",
-    "system_event",
-    "runtime_action",
-    "runtime_observation",
-    "url_event",
-    "dom_event",
-    "external_signal",
-    "hardware_health_event",
-    "attention_required",
-})
-
 # Dynamic entity types that have *dedicated* (non-CRUD) tools and queues.
 # Auto-generated CRUD tools (e.g. tasks_add/tasks_get/tasks_list) MUST NOT
 # be exposed for these — they would shadow the real specialized tools and,
@@ -248,6 +230,14 @@ BUILTIN_CATEGORIES = {
         " для всех визуальных задач: скриншот ПК / телефона / браузера + распознавание.",
         "tools": ["look"],
         "builtin": True
+    },
+    "body": {
+        "icon": "👁",
+        "title": "Тело: глаза и граф",
+        "description": "body_request и body_wait: глаза, граф экранов, слой поверх экрана, руки и моторная"
+        " память на компьютере человека. Операции находятся в программах по их BODY.",
+        "tools": ["body_request", "body_wait"],
+        "builtin": True
     },    "feed": {
         "icon": "📰",
         "title": "Лента событий",
@@ -286,8 +276,8 @@ BUILTIN_CATEGORIES = {
     "projects": {
         "icon": "📂",
         "title": "Управление проектами",
-        "description": "Список проектов, информация о проекте, README",
-        "tools": ["project_list", "project_info"],
+        "description": "Список проектов, информация о проекте, README; пересборка и сброс базовых проектов",
+        "tools": ["project_list", "project_info", "project_build", "project_reset"],
         "builtin": True
     },
     "world_model": {
@@ -299,7 +289,7 @@ BUILTIN_CATEGORIES = {
         ),
         "tools": [
             "world_context_for", "world_facts_about", "episodes_for_subject",
-            "inventory_lookup", "signal_window_recent",
+            "inventory_lookup",
             "world_fact_record_use", "curiosity_propose",
         ],
         "builtin": True

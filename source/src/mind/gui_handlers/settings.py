@@ -4,6 +4,7 @@
 не через фид. См. docs/architecture/unified_llm_action_pipeline.md.
 """
 
+from llm_provider import EMBED_KEY_CLOUD, cloud_key_service, resolve_cloud_api_key
 from notifier import notify_user
 
 
@@ -11,8 +12,80 @@ from notifier import notify_user
 _CHAIN_USER = {"type": "user", "id": None, "title": "Пользователь"}
 
 
+def _vector_config_view(config):
+    """Настройки эмбеддингов для браузера: признак ключа вместо значения."""
+    return {
+        "embed_provider": config.get("embed_provider", "ollama"),
+        "embed_model": config.get("embed_model", "nomic-embed-text"),
+        "embed_base_url": config.get("embed_base_url", ""),
+        "embed_api_key_set": bool(_embed_api_key(config)),
+    }
+
+
+def _embed_api_key(config):
+    return resolve_cloud_api_key(EMBED_KEY_CLOUD, config.get("embed_api_key", ""))
+
+
+def _graph_model_status_view(status):
+    """Allowlist public state; identity, internal revisions and secrets stay local."""
+    consent = status.get("consent", "unknown")
+    return {"identity_available": True,
+            "consent": consent if consent in ("unknown", "granted", "denied", "revoked") else "unknown",
+            "enabled": status.get("enabled") is True,
+            "probe": "model_not_checked"}
+
+
 class SettingsHandlersMixin:
     """Handlers for balance/power/agent_style/language/mode_models/ollama/profiles."""
+
+    def _h_graph_model_policy_get(self):
+        """GET /api/graph_model_policy — local consent, never model credentials."""
+        from recording_format.device_identity import (
+            get_trusted_device_context, validate_trusted_device_context,
+        )
+        context = get_trusted_device_context()
+        if not validate_trusted_device_context(context):
+            return self._json({"identity_available": False, "consent": "unknown",
+                               "enabled": False, "probe": "not_run"})
+        try:
+            from mind.graph_model_policy import GraphModelState
+            from pathlib import Path
+            state_path = Path(self.mind.tools.data_root) / "_graph_model_state.sqlite3"
+            status = GraphModelState(state_path).status(context.device_id)
+            self._json(_graph_model_status_view(status))
+        except Exception:
+            self._json({"error": "graph_model_state_unavailable"}, 503)
+
+    def _h_graph_model_policy_set(self):
+        """POST one explicit action, bound to OS identity, never browser identity."""
+        from recording_format.device_identity import (
+            get_trusted_device_context, validate_trusted_device_context,
+        )
+        try:
+            body = self._body()
+        except Exception:
+            return self._json({"error": "invalid_graph_model_action"}, 400)
+        consent_action = (type(body) is dict and set(body) == {"consent"}
+                          and body["consent"] in ("granted", "denied", "revoked"))
+        switch_action = (type(body) is dict and set(body) == {"enabled"}
+                         and type(body["enabled"]) is bool)
+        if not (consent_action or switch_action):
+            return self._json({"error": "invalid_graph_model_action"}, 400)
+        context = get_trusted_device_context()
+        if not validate_trusted_device_context(context):
+            return self._json({"error": "device_identity_unavailable"}, 409)
+        try:
+            from mind.graph_model_policy import GraphModelState
+            from pathlib import Path
+            state_path = Path(self.mind.tools.data_root) / "_graph_model_state.sqlite3"
+            state = GraphModelState(state_path)
+            if consent_action:
+                state.set_consent(context.device_id, body["consent"], provenance="settings")
+            else:
+                state.set_enabled(context.device_id, body["enabled"])
+            self._json(_graph_model_status_view(state.status(context.device_id)))
+        except Exception:
+            self._json({"error": "graph_model_state_unavailable"}, 503)
 
     def _h_balance_get(self):
         """GET /api/balance — текущие настройки балансировщика."""
@@ -356,6 +429,7 @@ class SettingsHandlersMixin:
             default_model = r._default_ollama_model or self.mind.model
 
             from reflections.mode_registry import ASSIGNABLE_MODES, group_for_mode
+            from mind.graph_model_policy import dev_model_options
             all_modes = [m.id for m in ASSIGNABLE_MODES]
             group_models = r._balancer.group_models
             detailed = {}
@@ -402,6 +476,10 @@ class SettingsHandlersMixin:
                     r._balancer, "show_resource_learn_activity", True),
                 "show_developer_tools": _bool_attr(
                     r._balancer, "show_developer_tools", False),
+                "graph_recognition_dev_model": getattr(
+                    r._balancer, "graph_recognition_dev_model", "settings"),
+                "graph_recognition_dev_model_options": dev_model_options(
+                    getattr(r, "_base_config", None) or self.mind.config),
                 "copilot_modes": r.copilot_modes if isinstance(r.copilot_modes, dict) else {},
                 "copilot_auto_bridge": _bool_attr(r, "copilot_auto_bridge", False),
                 "copilot_auto_bridge_cooldown": _int_attr(
@@ -450,6 +528,7 @@ class SettingsHandlersMixin:
         try:
             body = self._body()
             r = self.mind.tools.reflections
+
             gm = body.get("group_models")
             if not isinstance(gm, dict):
                 self._json({"error": "invalid 'group_models' dict"}, 400)
@@ -496,6 +575,20 @@ class SettingsHandlersMixin:
             body = self._body()
             r = self.mind.tools.reflections
 
+            if "mode_models" in body and body["mode_models"] is not None and not isinstance(body["mode_models"], dict):
+                return self._json({"error": "invalid 'mode_models' dict"}, 400)
+
+            if "graph_recognition_dev_model" in body:
+                choice = body["graph_recognition_dev_model"]
+                from mind.graph_model_policy import dev_model_options
+                options = dev_model_options(getattr(r, "_base_config", None) or self.mind.config)
+                if type(choice) is not str or choice not in options:
+                    return self._json({"error": "invalid_graph_recognition_dev_model"}, 400)
+                developer_enabled = getattr(r._balancer, "show_developer_tools", False) is True
+                enabling_now = body.get("show_developer_tools") is True
+                if not (developer_enabled or enabling_now):
+                    return self._json({"error": "developer_tools_required"}, 403)
+
             # Обработка флагов (mode_models_locked, auto_rebalance)
             changed_flags = []
             if isinstance(body.get("mode_models_locked"), bool):
@@ -526,6 +619,12 @@ class SettingsHandlersMixin:
                         "show_developer_tools: "
                         f"{old_developer_tools} → {body['show_developer_tools']}"
                     )
+            if "graph_recognition_dev_model" in body:
+                old_graph_choice = getattr(r._balancer, "graph_recognition_dev_model", "settings")
+                r._balancer.graph_recognition_dev_model = body["graph_recognition_dev_model"]
+                if old_graph_choice != body["graph_recognition_dev_model"]:
+                    changed_flags.append(
+                        f"graph_recognition_dev_model: {old_graph_choice} → {body['graph_recognition_dev_model']}")
 
             # Обработка copilot_modes (если переданы)
             cp = body.get("copilot_modes")
@@ -583,6 +682,8 @@ class SettingsHandlersMixin:
                 "auto_rebalance": r._balancer.auto_rebalance,
                 "show_resource_learn_activity": getattr(r._balancer, "show_resource_learn_activity", True),
                 "show_developer_tools": getattr(r._balancer, "show_developer_tools", False),
+                "graph_recognition_dev_model": getattr(
+                    r._balancer, "graph_recognition_dev_model", "settings"),
                 "default_model": r._default_ollama_model or self.mind.model,
             })
         except Exception as e:
@@ -809,10 +910,7 @@ class SettingsHandlersMixin:
         vs = getattr(self.mind.tools, 'vector_store', None)
         vs_stats = vs.get_stats() if vs and vs.ready else {}
         self._json({
-            "embed_provider": config.get("embed_provider", "ollama"),
-            "embed_model": config.get("embed_model", "nomic-embed-text"),
-            "embed_base_url": config.get("embed_base_url", ""),
-            "embed_api_key": config.get("embed_api_key", ""),
+            **_vector_config_view(config),
             "status": vs_stats.get("provider_type", "unknown") if vs_stats else "not ready",
             "indexed_docs": vs_stats.get("total_docs", 0) if vs_stats else 0,
             "ready": bool(vs and vs.ready),
@@ -828,14 +926,25 @@ class SettingsHandlersMixin:
           embed_api_key: "sk-...",                    // для openai_compat
         }
 
-        Сохраняет в конфиг и переконфигурирует VectorStore на лету.
+        Сохраняет в конфиг и переконфигурирует VectorStore на лету. Ключ идёт
+        в хранилище; пустое поле значит «не менялся»: браузер значения не видит.
         """
         try:
             body = self._body()
             config = self.mind.config
 
+            new_key = (body.get("embed_api_key") or "").strip()
+            if new_key:
+                saved = self.mind.credential_store.put_system_secret(
+                    cloud_key_service(EMBED_KEY_CLOUD), new_key,
+                    notes="API key for the embedding provider",
+                    require_encryption=True)
+                if not saved.get("success"):
+                    return self._json({"error": f"Ключ не сохранён: {saved.get('error')}"}, 500)
+                config["embed_api_key"] = ""
+
             # Обновляем конфиг
-            for key in ("embed_provider", "embed_model", "embed_base_url", "embed_api_key"):
+            for key in ("embed_provider", "embed_model", "embed_base_url"):
                 if key in body:
                     config[key] = body[key]
 
@@ -851,18 +960,10 @@ class SettingsHandlersMixin:
                     model=config.get("embed_model", "nomic-embed-text"),
                     embed_provider=config.get("embed_provider", "ollama"),
                     embed_base_url=config.get("embed_base_url", ""),
-                    embed_api_key=config.get("embed_api_key", ""),
+                    embed_api_key=_embed_api_key(config),
                 )
 
-            self._json({
-                "ok": True,
-                "config": {
-                    "embed_provider": config.get("embed_provider", "ollama"),
-                    "embed_model": config.get("embed_model", "nomic-embed-text"),
-                    "embed_base_url": config.get("embed_base_url", ""),
-                    "embed_api_key": config.get("embed_api_key", ""),
-                },
-            })
+            self._json({"ok": True, "config": _vector_config_view(config)})
         except Exception as e:
             self._json({"error": str(e)}, 500)
 

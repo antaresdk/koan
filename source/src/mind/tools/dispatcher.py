@@ -1,4 +1,4 @@
-﻿"""
+"""
 Koan Tools — центральный диспетчер вызовов (Mixin).
 
 Маршрутизация call(), автокоррекция параметров, фиксинг путей,
@@ -13,14 +13,19 @@ Koan Tools — центральный диспетчер вызовов (Mixin).
 """
 
 import time
+import uuid
 import json
+import math
 import concurrent.futures
+from threading import RLock
 from pathlib import Path
 from typing import Dict, Any, Optional
 
 from feature_flags import GRAPH_GATEWAY_ENABLED, GRAPH_INGRESS_ENABLED, GRAPH_INTERNAL_ONLY_ENFORCED
 from gateway_policy import is_gateway_mandatory
 from logger import log
+from secret_args import redact_args
+from event_bus import ask_telemetry, ASK_ERROR
 
 
 class DispatcherMixin:
@@ -49,7 +54,15 @@ class DispatcherMixin:
         "capability_execute": 600,  # delegated capability execution may include connect/fetch
         "surface_detect": 300,     # runtime probe + observation packet
         "check_and_fetch": 600,    # check + connect + fetch
+        "project_build": 1200,     # dotnet build + body stop and start (ARCH-3437 С16)
+        "project_reset": 600,      # body stop and start (ARCH-3437 С16)
     }
+
+    def _publish_presence(self, state, **kwargs):
+        # Optional telemetry. Callers retain their existing failure handling;
+        # trusted composition may supply a local sink without a global bus.
+        from presence_bus import PresenceBus
+        PresenceBus.instance().publish(state, **kwargs)
 
     def _init_tool_guard(self):
         """Инициализация ToolGuard (вызывается из ToolsManager.__init__ или лениво)."""
@@ -63,6 +76,9 @@ class DispatcherMixin:
             self._tg_total_successes: Dict[str, int] = {} # tool → total success count
         if not hasattr(self, '_task_context'):
             self._task_context = ""  # контекст текущей задачи (для ErrorLearner)
+        if not hasattr(self, '_receipt_lock'):
+            self._receipt_lock = RLock()
+            self._pending_tool_receipts = {}
 
     def _tg_emit_circuit_open(self, tool_name: str, *, count: int,
                               error: str, is_timeout: bool = False) -> None:
@@ -92,42 +108,139 @@ class DispatcherMixin:
             pass
 
     def _record_error_lesson(self, tool_name: str, kwargs: Dict, error: str):
-        """Записать ошибку в ErrorLearner (если подключён)."""
+        """Записать ошибку в ErrorLearner (если подключён).
+
+        В урок уходит копия аргументов из ``redact_args`` (ARCH-1092, точка A6):
+        запись ``failure_lessons`` возвращается модели через ``entity_detail``.
+        """
         el = getattr(self, 'error_learner', None)
         if el:
             try:
                 el.record_tool_error(
-                    tool_name, kwargs, error,
+                    tool_name, redact_args(kwargs), error,
                     task_context=getattr(self, '_task_context', ''),
                 )
             except Exception:
                 pass  # ErrorLearner не должен ломать диспетчер
 
-    def _emit_runtime_action(self, tool_name: str, kwargs: Dict[str, Any]) -> None:
-        """Best-effort runtime_action signal for autonomy phase 2.
 
-        The payload intentionally contains only structural metadata so tool
-        calls feed the short-lived signal window without leaking full user
-        content or secrets into autonomy raw events.
-        """
-        sw = getattr(self, 'signal_window', None)
-        if sw is None:
-            return
+    def _tool_receipt_db(self):
+        db = getattr(getattr(self, "entity_manager", None), "db", None)
+        if db is None:
+            return None
+        with db.atomic_write():
+            db.execute("""CREATE TABLE IF NOT EXISTS pending_tool_action_receipts (
+                message_id TEXT PRIMARY KEY CHECK(length(message_id)<=256),
+                action_id TEXT NOT NULL CHECK(length(action_id)<=128),
+                tool_name TEXT NOT NULL CHECK(length(tool_name)<=128),
+                status TEXT NOT NULL CHECK(status IN ('started','succeeded','failed','blocked')),
+                observed_at REAL NOT NULL, received_at REAL NOT NULL,
+                device_id TEXT NOT NULL DEFAULT 'self', sequence INTEGER,
+                resource_refs TEXT NOT NULL DEFAULT '[]', cause_action_id TEXT)""")
+            columns = {row[1] for row in db.execute("PRAGMA table_info(pending_tool_action_receipts)").fetchall()}
+            for name, definition in (("device_id", "TEXT NOT NULL DEFAULT 'self'"),
+                    ("sequence", "INTEGER"), ("resource_refs", "TEXT NOT NULL DEFAULT '[]'"),
+                    ("cause_action_id", "TEXT")):
+                if name not in columns:
+                    db.execute(f"ALTER TABLE pending_tool_action_receipts ADD COLUMN {name} {definition}")
+        return db
+
+    def _deliver_tool_receipt(self, receipt):
+        """Persist only own bounded metadata before delivery; never tool arguments."""
+        from domain_services import DeliveryAck
+        mid = receipt.meta.message_id
+        # Memory also covers a temporarily unavailable primary DB. No eviction:
+        # call() reserves space before executing another action.
+        self._pending_tool_receipts[mid] = receipt
+        db = None
         try:
-            sw.write(
-                kind='runtime_action',
-                ts=time.time(),
-                source_device_id='host',
-                payload={
-                    'tool_name': tool_name,
-                    'arg_count': len(kwargs),
-                    'args_keys': sorted(str(key) for key in kwargs.keys())[:20],
-                    'process': 'koan',
-                },
-                provenance={'emitter': 'dispatcher'},
-            )
+            db = self._tool_receipt_db()
+            if db is not None:
+                with db.atomic_write():
+                    db.execute("INSERT OR IGNORE INTO pending_tool_action_receipts "
+                        "(message_id,action_id,tool_name,status,observed_at,received_at,device_id,sequence,resource_refs,cause_action_id) "
+                        "VALUES (?,?,?,?,?,?,?,?,?,?)",
+                        (mid, receipt.action_id, receipt.tool_name, receipt.status,
+                         receipt.meta.observed_at, receipt.meta.received_at, receipt.meta.device_id,
+                         receipt.meta.sequence, json.dumps(receipt.resource_refs), receipt.cause_action_id))
+                self._pending_tool_receipts.pop(mid, None)
+        except Exception:
+            db = None
+        services = getattr(self, "domain_services", None)
+        if services is None:
+            return DeliveryAck(mid, "unavailable", "domain_services_missing", True)
+        try:
+            ack = services.record_action(receipt)
+            if isinstance(ack, DeliveryAck) and ack.message_id == mid:
+                if ack.status in {"accepted", "duplicate"}:
+                    if db is not None:
+                        with db.atomic_write():
+                            db.execute("DELETE FROM pending_tool_action_receipts WHERE message_id=?", (mid,))
+                    self._pending_tool_receipts.pop(mid, None)
+                return ack
         except Exception:
             pass
+        return DeliveryAck(mid, "unavailable", "receipt_commit_failed", True)
+
+    def _retry_tool_receipts(self):
+        """Retry a bounded batch at actual dispatch, including after process restart."""
+        from domain_services import ActionReceipt, DeliveryMeta
+        with self._receipt_lock:
+            pending = list(self._pending_tool_receipts.values())[:32]
+            try:
+                db = self._tool_receipt_db()
+                if db is not None:
+                    rows = db.execute("SELECT message_id,action_id,tool_name,status,observed_at,received_at,"
+                        "device_id,sequence,resource_refs,cause_action_id "
+                        "FROM pending_tool_action_receipts ORDER BY observed_at,message_id LIMIT 32").fetchall()
+                    seen = {r.meta.message_id for r in pending}
+                    for mid, aid, tool, status, observed, received, device, sequence, refs, cause in rows:
+                        if mid not in seen and len(pending) < 32:
+                            receipt = ActionReceipt(DeliveryMeta(mid, device, observed, received, sequence),
+                                aid, tool, status=status, resource_refs=tuple(json.loads(refs)), cause_action_id=cause)
+                            if self._valid_own_action_receipt(receipt):
+                                pending.append(receipt)
+            except Exception:
+                pass
+            for receipt in pending:
+                self._deliver_tool_receipt(receipt)
+
+    @staticmethod
+    def _valid_own_action_receipt(receipt):
+        from domain_services import ActionReceipt, DeliveryMeta, DomainServices
+        token = DomainServices._token
+        return (type(receipt) is ActionReceipt and type(receipt.meta) is DeliveryMeta
+            and receipt.actor == "koan" and token(receipt.meta.message_id, limit=256)
+            and all(token(v) for v in (receipt.meta.device_id, receipt.action_id, receipt.tool_name))
+            and all(type(v) in (float, int) and math.isfinite(v) and 0 <= v <= 1e12
+                for v in (receipt.meta.observed_at, receipt.meta.received_at))
+            and (receipt.meta.sequence is None or type(receipt.meta.sequence) is int
+                and 0 <= receipt.meta.sequence <= 2**63-1)
+            and type(receipt.status) is str and receipt.status in {"started", "succeeded", "failed", "blocked"}
+            and type(receipt.resource_refs) is tuple and len(receipt.resource_refs) <= 32
+            and all(token(ref, limit=256) for ref in receipt.resource_refs)
+            and (receipt.cause_action_id is None or token(receipt.cause_action_id)))
+
+    def _accept_action_receipt(self, receipt):
+        """Durable delivery route for own producers, including computer control."""
+        from domain_services import DeliveryAck
+        if not self._valid_own_action_receipt(receipt):
+            return DeliveryAck("", "rejected", "invalid_own_action_receipt")
+        self._init_tool_guard()
+        if receipt.status == "started":
+            self._retry_tool_receipts()
+        with self._receipt_lock:
+            if receipt.status == "started" and len(self._pending_tool_receipts) > 254:
+                return DeliveryAck(receipt.meta.message_id, "unavailable", "pending_action_capacity", True)
+            return self._deliver_tool_receipt(receipt)
+
+    def _record_tool_receipt(self, action_id, tool_name, status):
+        from domain_services import ActionReceipt, DeliveryMeta
+        now = time.time()
+        receipt = ActionReceipt(DeliveryMeta(f"{action_id}:{status}", "self", now, now),
+            action_id, tool_name, status=status)
+        with self._receipt_lock:
+            return self._deliver_tool_receipt(receipt)
 
     def _graph_ingress_is_enabled(self) -> bool:
         flags = getattr(self, 'feature_flags', None)
@@ -691,7 +804,7 @@ class DispatcherMixin:
         # Create task to implement the missing tool
         task_desc = (
             f"ЛЛМ вызвала несуществующий инструмент '{tool_name}' "
-            f"с аргументами: {json.dumps(kwargs, ensure_ascii=False, default=str)[:300]}.\n"
+            f"с аргументами: {json.dumps(redact_args(kwargs), ensure_ascii=False, default=str)[:300]}.\n"
             f"Нужно определить: можно ли добавить этот функционал как "
             f"встроенный инструмент или плагин."
         )
@@ -756,30 +869,82 @@ class DispatcherMixin:
             "subtask_id": subtask_id,
         }
 
-    def call(self, tool_name: str, **kwargs) -> Dict[str, Any]:
-        """Вызвать инструмент по имени (с ToolGuard: таймаут + circuit breaker)."""
-        self._init_tool_guard()
+    @staticmethod
+    def _refuse_autocorrected_send(
+        raw_name: str,
+        resolved: str,
+        kwargs: Dict[str, Any],
+    ) -> Optional[Dict[str, Any]]:
+        """I17 (T-2037): автокоррекция имени не доводит модель до отправки.
 
-        # API-safe нормализация: LLM видит plugin__name (OpenAI не любит ':'),
-        # но в реестре инструмент зарегистрирован как plugin:name. Поддерживаем оба.
+        Автокоррекция (``tool_X`` / ``tools.X`` / ``koan.X`` / обрезок имени) —
+        поправка ошибок модели: законный путь отправки после ``approve``
+        (``channel_router`` → адаптер) зовёт инструменты точным именем и сюда не
+        попадает. Поэтому гейт цикла агента применяется к разрешённому имени
+        для любого вызывателя: сырое имя гейт мог не узнать.
+        """
+        from agent_executor_v2 import forbidden_side_effect_reason
+
+        reason = forbidden_side_effect_reason(resolved, kwargs)
+        if not reason:
+            return None
+        log.warn("tools", f"I17: {raw_name} → {resolved} отклонён: {reason}")
+        return {
+            "success": False,
+            "error": f"⛔ {raw_name} → {resolved}: {reason}",
+            "requires_approval": True,
+            "side_effect_blocked": True,
+        }
+
+    def _resolve_tool_identity(self, tool_name):
+        """Side-effect-free identity decision shared by execution and telemetry."""
+        if not isinstance(tool_name, str):
+            return None, "unknown"
         if tool_name.startswith("plugin__"):
             tool_name = "plugin:" + tool_name[len("plugin__"):]
+        if tool_name in self._registry or tool_name.startswith("plugin:"):
+            return tool_name, "exact"
+        if self.plugin_loader.has_plugin(tool_name):
+            return f"plugin:{tool_name}", "plugin"
+        from tool_normalizer import resolve_tool_name
+        resolved = resolve_tool_name(tool_name, self._registry)
+        return resolved, "normalizer" if resolved else "unknown"
 
-        # Поддержка вызова плагинов: plugin:name или просто name если плагин
-        if tool_name not in self._registry and not tool_name.startswith("plugin:"):
-            # Проверяем — может это имя плагина без префикса
-            if self.plugin_loader.has_plugin(tool_name):
-                tool_name = f"plugin:{tool_name}"
+    def call(self, tool_name: str, **kwargs) -> Dict[str, Any]:
+        """Вызвать инструмент по имени (с ToolGuard: таймаут + circuit breaker)."""
+        return self._dispatch_call(tool_name, kwargs)
+
+    def _dispatch_call(self, tool_name: str, model_kwargs: Dict[str, Any], *, trusted_handler_bind=None,
+                       _trusted_synchronous=False, _trusted_body_diagnostics=False) -> Dict[str, Any]:
+        """Вызвать инструмент по имени (с ToolGuard: таймаут + circuit breaker)."""
+        bound_private = _trusted_body_diagnostics is True
+        if bound_private and (type(tool_name) is not str or tool_name != 'body_request'
+                              or tool_name not in self._registry):
+            return {'success': False, 'error': 'Bound Body request unavailable'}
+        kwargs = model_kwargs
+        self._init_tool_guard()
+        self._retry_tool_receipts()
+        if len(self._pending_tool_receipts) > 254:
+            return {"success": False, "error": "action receipt storage unavailable; pending capacity reached",
+                    "side_effect_blocked": True}
+
+        original_name = tool_name
+        tool_name, resolution = self._resolve_tool_identity(tool_name)
+        if tool_name is None:
+            return self._handle_unknown_tool(original_name, kwargs)
+        if resolution == "normalizer":
+            if tool_name == "ask_user":
+                log.warn("tools", "Автокоррекция: ask_user")
             else:
-                # ── Smart unknown tool response ──
-                # Вместо провала задачи — помогаем ЛЛМ найти правильный инструмент
-                from tool_normalizer import resolve_tool_name
-                resolved = resolve_tool_name(tool_name, self._registry)
-                if resolved:
-                    log.warn("tools", f"Автокоррекция: {tool_name} → {resolved}")
-                    tool_name = resolved
-                else:
-                    return self._handle_unknown_tool(tool_name, kwargs)
+                log.warn("tools", f"Автокоррекция: {original_name} → {tool_name}")
+            refused = self._refuse_autocorrected_send(original_name, tool_name, kwargs)
+            if refused is not None:
+                return refused
+
+        ask_private = tool_name == "ask_user"
+        diagnostic_private = ask_private or bound_private
+        diagnostic_error = 'Bound Body request failed' if bound_private else ASK_ERROR
+        telemetry_kwargs = {} if diagnostic_private else kwargs
 
         # ── Circuit breaker: проверяем не отключён ли инструмент ──
         if not self._tg_check_circuit(tool_name):
@@ -787,7 +952,7 @@ class DispatcherMixin:
             # The ledger row gets ``outcome="circuit_open"`` and does not pin
             # ``_current_operation_id``, so subsequent calls stay clean.
             self._enter_graph_ingress(
-                tool_name, kwargs, outcome="circuit_open", set_current=False,
+                tool_name, telemetry_kwargs, outcome="circuit_open", set_current=False,
             )
             remaining = max(0, self.CIRCUIT_RECOVERY_SEC - (time.monotonic() - self._tg_disabled.get(tool_name, 0)))
             return {
@@ -809,7 +974,7 @@ class DispatcherMixin:
         ):
             # Trace отказ доступа в ledger, но не контаминируем _current_operation_id.
             self._enter_graph_ingress(
-                tool_name, kwargs, outcome="internal_only_blocked", set_current=False,
+                tool_name, telemetry_kwargs, outcome="internal_only_blocked", set_current=False,
             )
             return {
                 "success": False,
@@ -833,7 +998,7 @@ class DispatcherMixin:
             and is_gateway_mandatory(tool_name, registry=self._registry)
         ):
             self._enter_graph_ingress(
-                tool_name, kwargs, outcome="gateway_required", set_current=False,
+                tool_name, telemetry_kwargs, outcome="gateway_required", set_current=False,
             )
             return {
                 "success": False,
@@ -878,15 +1043,20 @@ class DispatcherMixin:
             if "dst" in kwargs:
                 kwargs["dst"] = self._fix_project_path(kwargs["dst"])
 
+        action_id = f"tool_{uuid.uuid4().hex}"
+        receipt_status = "failed"
         previous_operation_id = getattr(self, '_current_operation_id', None)
-        operation_id = self._enter_graph_ingress(tool_name, kwargs)
+        operation_id = self._enter_graph_ingress(tool_name, {} if diagnostic_private else kwargs)
 
         call_timeout = self.TOOL_CALL_TIMEOUT  # может быть увеличен для плагинов с TOOL_TIMEOUT
         try:
-            args_str = ", ".join(f"{k}={v}" for k, v in kwargs.items())[:60]
+            # ARCH-1092, точки A1/A2/A3: журнал, лента активности и SSE питаются
+            # из этой строки — значения секретных аргументов в неё не входят.
+            args_str = ", ".join(
+                f"{k}={v}" for k, v in ({} if diagnostic_private else redact_args(kwargs)).items())[:60]
             log.action("tools", tool_name, args_str)
             self._tg_total_calls[tool_name] = self._tg_total_calls.get(tool_name, 0) + 1
-            self._emit_runtime_action(tool_name, kwargs)
+            self._record_tool_receipt(action_id, tool_name, "started")
 
             # Push to activity log for GUI
             if hasattr(self, '_activity_log') and self._activity_log is not None:
@@ -899,8 +1069,7 @@ class DispatcherMixin:
 
             # Presence: announce tool_call state
             try:
-                from presence_bus import PresenceBus
-                PresenceBus.instance().publish(
+                self._publish_presence(
                     "tool_call",
                     detail=tool_name,
                     correlation_id=getattr(self, '_current_correlation_id', None),
@@ -923,9 +1092,11 @@ class DispatcherMixin:
                 "project_list", "project_info",
                 "tool_guard_status", "tool_guard_reset",
             }
-            if tool_name in _FAST_TOOLS:
+            if tool_name in _FAST_TOOLS or _trusted_synchronous is True:
                 # Быстрые инструменты — прямой вызов без ThreadPool
-                result = self._registry[tool_name](**kwargs)
+                registered_handler = self._registry[tool_name]
+                handler = trusted_handler_bind(tool_name, registered_handler) if trusted_handler_bind is not None else registered_handler
+                result = handler(**kwargs)
             else:
                 # Долгие встроенные инструменты — увеличенный таймаут
                 if tool_name in self._LONG_RUNNING_TOOLS:
@@ -945,7 +1116,9 @@ class DispatcherMixin:
 
                 # Все остальные — через ThreadPool с таймаутом
                 with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-                    future = executor.submit(self._registry[tool_name], **kwargs)
+                    registered_handler = self._registry[tool_name]
+                    handler = trusted_handler_bind(tool_name, registered_handler) if trusted_handler_bind is not None else registered_handler
+                    future = executor.submit(handler, **kwargs)
                     result = future.result(timeout=call_timeout)
 
             # ── Ограничение размера результата ──
@@ -954,14 +1127,15 @@ class DispatcherMixin:
             # Проверяем реальный статус результата
             if isinstance(result, dict) and result.get("success") is False:
                 _err = result.get("error", "unknown error")
-                log.warn("tools", f"{tool_name} → fail: {_err[:60]}")
+                safe_error = diagnostic_error if diagnostic_private else _err
+                log.warn("tools", f"{tool_name} → fail: {safe_error[:60]}")
                 if self._tg_should_ignore_failure(tool_name, result):
                     self._tg_clear_failure_streak(tool_name)
                 else:
                     if hasattr(self, '_activity_log') and self._activity_log is not None:
-                        self._activity_log.push("tool_error", f"{tool_name}: {_err[:60]}")
-                    self._tg_record_failure(tool_name, _err)
-                    self._record_error_lesson(tool_name, kwargs, _err)
+                        self._activity_log.push("tool_error", f"{tool_name}: {safe_error[:60]}")
+                    self._tg_record_failure(tool_name, diagnostic_error if diagnostic_private else _err)
+                    self._record_error_lesson(tool_name, kwargs, _err) if not diagnostic_private else None
             else:
                 log.ok("tools", f"{tool_name} → ok")
                 if hasattr(self, '_activity_log') and self._activity_log is not None:
@@ -970,42 +1144,47 @@ class DispatcherMixin:
 
             # Presence: restore to thinking (agent loop will switch to typing/idle)
             try:
-                from presence_bus import PresenceBus
-                PresenceBus.instance().publish(
+                self._publish_presence(
                     "thinking",
                     correlation_id=getattr(self, '_current_correlation_id', None),
                 )
             except Exception:
                 pass
 
+            receipt_status = "failed" if isinstance(result, dict) and result.get("success") is False else "succeeded"
             return result
 
         except concurrent.futures.TimeoutError:
-            _err = f"Таймаут {call_timeout}с — инструмент завис"
-            log.error("tool_guard", f"⏱ {tool_name}: {_err}")
+            _err = diagnostic_error if bound_private else f"Таймаут {call_timeout}с — инструмент завис"
+            log.error("tool_guard", f"⏱ {tool_name}: {diagnostic_error if diagnostic_private else _err}")
             if hasattr(self, '_activity_log') and self._activity_log is not None:
-                self._activity_log.push("tool_timeout", f"{tool_name}: {_err}")
-            self._tg_record_failure(tool_name, _err, is_timeout=True)
-            self._record_error_lesson(tool_name, kwargs, _err)
+                self._activity_log.push("tool_timeout", f"{tool_name}: {diagnostic_error if diagnostic_private else _err}")
+            self._tg_record_failure(tool_name, diagnostic_error if diagnostic_private else _err, is_timeout=True)
+            self._record_error_lesson(tool_name, kwargs, _err) if not diagnostic_private else None
             return {"success": False, "error": f"⏱ {tool_name}: {_err}"}
 
         except TypeError as e:
-            _err = f"Неверные аргументы: {e}"
-            log.error("tools", f"{tool_name}: {_err}")
+            _err = diagnostic_error if bound_private else f"Неверные аргументы: {e}"
+            log.error("tools", f"{tool_name}: {diagnostic_error if diagnostic_private else _err}")
             if hasattr(self, '_activity_log') and self._activity_log is not None:
-                self._activity_log.push("tool_error", f"{tool_name}: {_err}")
+                self._activity_log.push("tool_error", f"{tool_name}: {diagnostic_error if diagnostic_private else _err}")
             # TypeError — это ошибка вызова, не ошибка инструмента, не считаем для circuit breaker
             return {"success": False, "error": _err}
 
         except Exception as e:
-            _err = str(e)
-            log.error("tools", f"{tool_name}: {_err}")
+            _err = diagnostic_error if bound_private else str(e)
+            log.error("tools", f"{tool_name}: {diagnostic_error if diagnostic_private else _err}")
             if hasattr(self, '_activity_log') and self._activity_log is not None:
-                self._activity_log.push("tool_error", f"{tool_name}: {_err}")
-            self._tg_record_failure(tool_name, _err)
-            self._record_error_lesson(tool_name, kwargs, _err)
+                self._activity_log.push("tool_error", f"{tool_name}: {diagnostic_error if diagnostic_private else _err}")
+            self._tg_record_failure(tool_name, diagnostic_error if diagnostic_private else _err)
+            self._record_error_lesson(tool_name, kwargs, _err) if not diagnostic_private else None
             return {"success": False, "error": _err}
         finally:
+            ack = self._record_tool_receipt(action_id, tool_name, receipt_status)
+            if ack.status == "unavailable":
+                log.warn("tools", "action receipt commit unavailable; pending retry retained")
+            elif ack.status == "rejected":
+                log.warn("tools", "action receipt rejected; pending receipt retained")
             if operation_id is not None:
                 if previous_operation_id is None:
                     try:

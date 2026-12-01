@@ -28,17 +28,18 @@ _STATUS_CHIP_BY_RAW = {
     "queued": "sending",
     "sending": "sending",
     "sent": "sent",
-    "answered": "sent",
-    "done": "sent",
+    "answered": "completed",
+    "done": "completed",
     "verified": "verified",
     "read_back_verified": "verified",
     "failed": "failed",
     "failure": "failed",
     "send_failed": "failed",
-    "rejected": "failed",
-    "ignored": "failed",
-    "cancelled": "failed",
+    "rejected": "rejected",
+    "ignored": "ignored",
+    "cancelled": "cancelled",
 }
+_CLOSED_WITHOUT_SEND = frozenset({"rejected", "ignored", "cancelled", "converted", "completed"})
 
 
 def _entry_data(item: dict) -> dict:
@@ -138,6 +139,22 @@ def _status_raw(entry_data: dict) -> str:
 
 def _status_chip(entry_data: dict) -> str:
     raw = _status_raw(entry_data).strip().lower()
+    # Actual delivery evidence takes precedence; a closed request alone is not
+    # evidence of sending. A later rejection must not resurrect an old failure.
+    if raw in {"sent", "verified", "read_back_verified"}:
+        return _STATUS_CHIP_BY_RAW[raw]
+    approval = str(entry_data.get("approval_status") or "").strip().lower()
+    if approval in {"rejected", "ignored", "cancelled"}:
+        return approval
+    state = str(entry_data.get("status") or "").strip().lower()
+    if state == "cancelled":
+        return "cancelled"
+    if state == "answered":
+        decision = str(entry_data.get("decision") or "").strip().lower()
+        if decision == "convert_to_task":
+            return "converted"
+        if raw in {"pending", "answered", "done"}:
+            return "completed"
     return _STATUS_CHIP_BY_RAW.get(raw, "waiting")
 
 
@@ -208,6 +225,8 @@ def _feedback_failure_kind(*sources: dict) -> str:
 
 
 def _send_actions(entry_data: dict) -> list[str]:
+    if _status_chip(entry_data) in _CLOSED_WITHOUT_SEND:
+        return ["open_channel"]
     status = _status_raw(entry_data).strip().lower()
     delivery = entry_data.get("delivery_result") if isinstance(entry_data.get("delivery_result"), dict) else {}
     actions = ["open_channel"]
@@ -220,9 +239,22 @@ def _send_actions(entry_data: dict) -> list[str]:
     return actions
 
 
+# I17 (T-2225): ответ на входящее без решений — пока уходит (захват «sending»:
+# сервер отказывает и «Принять», и «В задачу», и «Игнорировать») и после решения,
+# закрывшего его без отправки («Игнорировать» пишет ignored, «В задачу» оставляет
+# approval_status=pending, но пишет decision).
+_FOLLOWUP_CLOSED_STATUSES = frozenset({
+    "answered", "rejected", "verified", "sent", "ignored", "cancelled", "expired",
+    "approved", "dispatching", "in_progress", "queued", "sending",
+})
+_FOLLOWUP_CLOSING_DECISIONS = frozenset({"reject", "ignore_thread", "convert_to_task"})
+
+
 def _followup_actions(entry_data: dict) -> list[str]:
     status = _status_raw(entry_data).strip().lower()
-    if status in {"answered", "rejected", "verified", "sent"}:
+    decision = str(entry_data.get("decision") or "").strip().lower()
+    if (_status_chip(entry_data) in _CLOSED_WITHOUT_SEND
+            or status in _FOLLOWUP_CLOSED_STATUSES or decision in _FOLLOWUP_CLOSING_DECISIONS):
         return ["open_channel"]
     return ["approve", "convert_to_task", "ignore_thread", "open_channel"]
 
@@ -290,22 +322,13 @@ def _draft_preview(entry_data: dict) -> str:
 
 
 def _reason_summary(entry_data: dict) -> str:
-    delivery = entry_data.get("delivery_result") if isinstance(entry_data.get("delivery_result"), dict) else {}
-    inbound = entry_data.get("inbound_followup") if isinstance(entry_data.get("inbound_followup"), dict) else {}
-    return _first_non_empty(
-        entry_data.get("reason_summary"),
-        delivery.get("failure_reason"),
-        entry_data.get("question"),
-        inbound.get("classification", {}).get("kind") if isinstance(inbound.get("classification"), dict) else "",
-        entry_data.get("context"),
-    )
+    return _first_non_empty(entry_data.get("reason_summary"))
 
 
 def _next_action(entry_data: dict) -> str:
     delivery = entry_data.get("delivery_result") if isinstance(entry_data.get("delivery_result"), dict) else {}
-    staleness = entry_data.get("draft_staleness") if isinstance(entry_data.get("draft_staleness"), dict) else {}
     next_action = delivery.get("next_action") if isinstance(delivery.get("next_action"), dict) else {}
-    return _first_non_empty(next_action.get("label"), staleness.get("reason"))
+    return _first_non_empty(next_action.get("label"))
 
 
 def _open_channel_ref(entry_data: dict) -> str:
@@ -373,6 +396,7 @@ def _make_card(item: dict, entry_data: dict, *, now: float) -> dict | None:
         "created_at": _card_timestamp(item, entry_data),
         "delivery_summary": _first_non_empty(delivery.get("status"), delivery.get("failure_reason"), delivery.get("error")),
         "delivery_details": {
+            "failure_reason": _first_non_empty(delivery.get("failure_reason")),
             "message_id": _first_non_empty(delivery.get("message_id")),
             "verified_at": _first_non_empty(delivery.get("verified_at")),
             "route_explanation": _first_non_empty(delivery.get("route_explanation")),
@@ -382,9 +406,60 @@ def _make_card(item: dict, entry_data: dict, *, now: float) -> dict | None:
     return card
 
 
+# Q-091 (б), T-2381: однократность держится на просьбу, а не на текст — повтор той
+# же просьбы после отправки заводит новый запрос. Карточка, чей текст этому же
+# адресату уже ушёл сегодня, несёт пометку со временем первой отправки; «Принять»
+# по-прежнему отправляет — решение за человеком.
+_REPEAT_MARK_KINDS = frozenset({"send_draft", "inbound_followup"})
+
+
+def _sent_text(entry_data: dict) -> str:
+    """Текст отправки (активная ревизия), без сниппета входящего; пробелы свёрнуты."""
+    action = entry_data.get("approval_action") if isinstance(entry_data.get("approval_action"), dict) else {}
+    return " ".join(_first_non_empty(_active_revision(entry_data).get("text"), action.get("text")).split())
+
+
+def _send_signature(entry_data: dict) -> tuple[str, str]:
+    return _open_channel_ref(entry_data).lower(), _sent_text(entry_data)
+
+
+def _local_day(ts: float):
+    return datetime.fromtimestamp(ts).date()
+
+
+def _mark_repeat_sends(pairs: list[tuple[dict, dict]], now: float) -> None:
+    today = _local_day(now)
+    first_sent: dict[tuple[str, str], float] = {}
+    for card, entry_data in pairs:
+        if card.get("kind") not in _REPEAT_MARK_KINDS or card.get("status_chip") not in {"sent", "verified"}:
+            continue
+        signature = _send_signature(entry_data)
+        delivery = entry_data.get("delivery_result") if isinstance(entry_data.get("delivery_result"), dict) else {}
+        sent_ts = _coerce_timestamp(delivery.get("sent_at")) or _coerce_timestamp(delivery.get("verified_at"))
+        if not all(signature) or sent_ts <= 0 or _local_day(sent_ts) != today:
+            continue
+        if signature not in first_sent or sent_ts < first_sent[signature]:
+            first_sent[signature] = sent_ts
+    if not first_sent:
+        return
+    for card, entry_data in pairs:
+        if card.get("kind") not in _REPEAT_MARK_KINDS or "approve" not in (card.get("actions") or []):
+            continue
+        if card.get("status_chip") not in {"waiting", "failed"}:
+            continue
+        sent_ts = first_sent.get(_send_signature(entry_data))
+        if sent_ts:
+            card["repeat_of_sent"] = {
+                "sent_at": sent_ts,
+                "sent_time": datetime.fromtimestamp(sent_ts).strftime("%H:%M"),
+                "target_label": card.get("target_label") or "",
+            }
+
+
 def build_inbox_feed(items: list[dict], *, now: float | None = None) -> dict:
     current = float(now if now is not None else datetime.now(timezone.utc).timestamp())
     cards = []
+    pairs = []
     for item in items or []:
         if not isinstance(item, dict):
             continue
@@ -392,6 +467,8 @@ def build_inbox_feed(items: list[dict], *, now: float | None = None) -> dict:
         card = _make_card(item, entry_data, now=current)
         if card is not None:
             cards.append(card)
+            pairs.append((card, entry_data))
+    _mark_repeat_sends(pairs, current)
     cards.sort(key=lambda card: float(card.get("created_at") or 0.0), reverse=True)
     counts = {
         "active": sum(1 for card in cards if card.get("filter") == "active"),

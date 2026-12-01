@@ -1,3 +1,7 @@
+"""Файловое хранилище сырых PII-данных с контролем срока хранения.
+Обеспечивает изолированное хранение чувствительных данных в каталоге `_pii`.
+Главный класс `PiiStore` предоставляет методы `put`, `get`, `delete` и `purge_expired`.
+"""
 from __future__ import annotations
 
 import json
@@ -75,15 +79,25 @@ class PiiStore:
             return True
 
     def purge_expired(self) -> int:
+        """Удаляет с диска все просроченные записи, не дожидаясь чтения.
+
+        Зовётся периодически из режима housekeep (ADR-0007 I10: срок хранения
+        держит сам стор, а не читатель). Файл, который не удалось удалить
+        (например, занят другим процессом), пропускается — остальные чистятся;
+        следующий проход повторит попытку. Возвращает число удалённых записей.
+        """
         removed = 0
         with self._lock:
             if not self._root.exists():
                 return 0
-            for path in self._root.glob("pii_*.json"):
+            for path in list(self._root.glob("pii_*.json")):
                 record = _read_record(path)
                 if record is None or not _is_expired(record):
                     continue
-                path.unlink(missing_ok=True)
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    continue
                 removed += 1
         return removed
 

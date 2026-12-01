@@ -2,12 +2,27 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict
 
 from logger import log
 from model_compat import infer_model_compat
-from llm_provider import create_provider, CLOUD_PROVIDERS
+from llm_provider import (
+    create_provider, cloud_api_url, resolve_cloud_api_key, CLOUD_PROVIDERS,
+)
+
+
+@dataclass(frozen=True)
+class GraphProfile:
+    key: str
+    kind: str
+    model: str
+    probe: str
+    model_digest: str | None
+    endpoint: str
+    options: dict
+    profile: dict
 
 
 class ModelsMixin:
@@ -58,6 +73,171 @@ class ModelsMixin:
             log.warn("reflections",
                 f"Не удалось создать провайдер для '{profile_key}': {e}")
             return None
+
+    def graph_model(self, *, for_probe=False, allow_probe_load=False, describe_only=False,
+                    allow_unloaded=False, allow_load=None, require_ollama=False):
+        """The resource graph's model from its settings slot (РГ-04): ((provider, model, options), None)
+        or (None, reason). Never another model in its place."""
+        from graph_model import choose, _request_options
+        from graph_model_policy import (GraphModelState, probe_identity, select,
+                                        dev_model_profile,
+                                        trusted_device_id, digest,
+                                        ORIGINAL_CORPUS_MANIFEST_SHA256,
+                                        installed_qwen, loaded_qwen, local_vision_api_identity)
+        balancer = getattr(self, "_balancer", None)
+        state = getattr(self, "_graph_model_state", None)
+        if state is None:
+            data_root = (getattr(self, "workspace", None) or
+                         getattr(balancer, "_data_root", None))
+            if not data_root:
+                return None, "graph_state_unavailable"
+            import instruments_path
+            state = GraphModelState(Path(data_root) / "_graph_model_state.sqlite3",
+                                    events_root=instruments_path.data_root())
+        device_id = trusted_device_id()
+        dev_model = (getattr(balancer, "graph_recognition_dev_model", "settings")
+                     if getattr(balancer, "show_developer_tools", False) else "settings")
+        selected, reason = select(self._base_config, self.mode_models, state, device_id,
+                                  probe_bootstrap=for_probe and allow_probe_load,
+                                  dev_model=dev_model, publish_availability=not describe_only,
+                                  allow_unloaded=allow_unloaded or allow_load is not None,
+                                  require_ollama=require_ollama or allow_load is not None)
+        if selected is None:
+            return None, reason
+        profile_key, kind = selected
+        profile = (self._base_config.get("model_profiles") or {}).get(profile_key) or {}
+        dev_target = dev_model_profile(self._base_config, dev_model)
+        if dev_target and dev_target[0] == profile_key:
+            profile = dev_target[1]
+        model = str(profile.get("model") or profile_key)
+        host, port = self._base_config.get("host", "localhost"), self._base_config.get("port", 11434)
+        actual_digest = installed_qwen(model, host, port) if kind == "local" else None
+        if kind == "local_vision_api":
+            actual_digest = local_vision_api_identity(profile)
+        if kind in ("local", "local_vision_api") and not actual_digest:
+            return None, "local_identity_unavailable"
+        profile_identity = dict(profile, digest=actual_digest or profile.get("digest"))
+        if not describe_only:
+            import body_bridge
+            body_bridge._graph_read()
+        import graph_contracts
+        limit = "num_predict" if kind == "local" else "max_tokens"
+        effective_options = _request_options(profile.get("options"), limit, kind=kind)
+        prompt_fingerprint = digest(dict(
+            recognition=graph_contracts.ROLE_PROMPT,
+            pair=graph_contracts.RICH_PAIR_PROMPT,
+            recognition_version=graph_contracts.PROMPT_VERSION,
+            pair_version=graph_contracts.PAIR_PROMPT_VERSION,
+            pair_schema=graph_contracts.PAIR_SCHEMA))
+        endpoint = (str(profile.get("cloud_base_url") or CLOUD_PROVIDERS.get(kind, ""))
+                    if kind in ("deepseek", "local_vision_api") else
+                    f"http://{self._base_config.get('host', 'localhost')}:{self._base_config.get('port', 11434)}")
+        identity = probe_identity(
+            device_id, profile_key, profile_identity,
+            prompt_version=graph_contracts.PROMPT_VERSION,
+            schema_version=graph_contracts.PAIR_SCHEMA,
+            options=effective_options, endpoint=endpoint,
+            prompt_digest=prompt_fingerprint,
+            corpus_digest=ORIGINAL_CORPUS_MANIFEST_SHA256)
+        if not identity:
+            return None, "probe_corpus_unavailable"
+        if describe_only:
+            if (kind == "local" and not allow_unloaded
+                    and not loaded_qwen(model, host, port, expected_digest=actual_digest)):
+                return None, "local_not_loaded"
+            return GraphProfile(profile_key, kind, model, identity, actual_digest, endpoint,
+                                deepcopy(profile.get("options") or {}), deepcopy(profile)), None
+        if not for_probe and state.probe_status(identity)["status"] != "passed":
+            return None, "probe_required"
+        if kind == "deepseek" and not state.cloud_allowed(device_id):
+            return None, "cloud_consent_required"
+        live_profile = getattr(self, "_graph_managed_profile", None)
+        model_reason = None
+        if live_profile is not None:
+            def model_reason(*, require_loaded):
+                latest, reason = live_profile(require_loaded=require_loaded)
+                if latest is None:
+                    return reason
+                return None if latest.probe == identity else "graph_model_changed"
+
+        if kind == "local" and allow_load is not None:
+            from graph_model_policy import load_local_vision
+            from mind.model_gate import ModelGate, derive_lock_key
+
+            with ModelGate(lock_root=state.path.parent).try_guard(derive_lock_key(model)) as acquired:
+                if not acquired:
+                    return None, "koan_busy"
+                def still_allowed():
+                    return (allow_load() or (model_reason(require_loaded=False) if model_reason else None)
+                            or allow_load())
+
+                reason = load_local_vision(model, host, port, actual_digest, still_allowed)
+                if reason is not None:
+                    return None, reason
+
+        # A graph identity must never reuse a cached provider after settings edits.
+        provider_config = dict(profile=profile, host=host, port=port,
+                               keepalive=self._base_config.get("keepalive", "24h"))
+        profile_cache = self.__dict__.setdefault("_graph_profile_fingerprints", {})
+        fingerprint = digest(provider_config)
+        if profile_cache.get(profile_key) != fingerprint:
+            self._provider_cache.pop(profile_key, None)
+            profile_cache[profile_key] = fingerprint
+
+        def profile_for_graph(key):
+            if dev_target and dev_target[0] == key:
+                pcfg = dict(profile, host=self._base_config.get("host", "localhost"),
+                            port=self._base_config.get("port", 11434),
+                            keepalive=self._base_config.get("keepalive", "24h"))
+                if kind == "deepseek" and not pcfg.get("api_key"):
+                    pcfg["api_key"] = getattr(self, "_graph_dev_api_key", "")
+                try:
+                    preset_provider = create_provider(pcfg)
+                except Exception:
+                    return None
+                entry = (preset_provider, profile["model"], {"supports_vision": True},
+                         deepcopy(profile.get("options") or {}))
+            else:
+                entry = self._get_or_create_provider(key)
+            if entry is None:
+                return None
+            if kind in ("local", "local_vision_api") or (kind == "deepseek" and
+                    (dev_model == "deepseek_1017" or
+                     state.probe_status(identity)["status"] == "passed")):
+                return (entry[0], entry[1], dict(entry[2] or {}, supports_vision=True), entry[3])
+            return entry
+
+        chosen = choose({"graph_model": profile_key}, profile_for_graph)
+        if chosen[0] is None:
+            return chosen
+        provider, model, options = chosen[0]
+        from graph_model import GuardedGraphProvider
+        def current_identity():
+            if model_reason is not None:
+                return model_reason(require_loaded=True) is None
+            live_balancer = getattr(self, "_balancer", None)
+            live_dev_model = (getattr(live_balancer, "graph_recognition_dev_model", "settings")
+                              if getattr(live_balancer, "show_developer_tools", False)
+                              else "settings")
+            if live_dev_model != dev_model:
+                return False
+            current, why = self.graph_model(for_probe=True,
+                                           allow_probe_load=allow_probe_load)
+            if why is not None or current is None:
+                return False
+            fresh = current[0]
+            return (fresh.device_id == device_id and fresh.probe_identity == identity
+                    and fresh.profile_key == profile_key and fresh.kind == kind)
+        guarded = GuardedGraphProvider(provider, state, device_id=device_id,
+                                      probe_identity=identity, consent_revision=state.status(device_id)["revision"]
+                                      if kind == "deepseek" else None,
+                                      profile_key=profile_key, model=model,
+                                      config=self._base_config, kind=kind,
+                                      for_probe=for_probe, current_identity=current_identity,
+                                      model_digest=actual_digest,
+                                      bootstrap_load=for_probe and allow_probe_load,
+                                      allow_load=allow_load, model_reason=model_reason)
+        return (guarded, model, options), None
 
     def _activate_mode_provider(self, mode: str) -> bool:
         """Переключить LLM-провайдер на модель, назначенную для данного mode.
@@ -389,7 +569,7 @@ class ModelsMixin:
                 cloud = prof.get("cloud_name", "")
                 base_url = (prof.get("cloud_base_url")
                             or CLOUD_PROVIDERS.get(cloud, "")).rstrip("/")
-                api_key = prof.get("api_key", "")
+                api_key = resolve_cloud_api_key(cloud, prof.get("api_key", ""))
                 if base_url and base_url not in provider_models:
                     try:
                         fetched = self._fetch_available_models(
@@ -466,7 +646,7 @@ class ModelsMixin:
         headers = {"Content-Type": "application/json"}
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
-        url = f"{base_url}/v1/models"
+        url = cloud_api_url(cloud, base_url, "models")
         r = req.get(url, headers=headers, timeout=15)
         r.raise_for_status()
         data = r.json()
@@ -489,11 +669,6 @@ class ModelsMixin:
                 return pkey
 
         if is_free:
-            api_key = ""
-            for prof in profiles.values():
-                if prof.get("cloud_name") == cloud and prof.get("api_key"):
-                    api_key = prof["api_key"]
-                    break
             for mid in sorted(available):
                 if mid.endswith(":free") and mid not in {
                         p.get("model", k) for k, p in profiles.items()}:
@@ -503,7 +678,7 @@ class ModelsMixin:
                         "provider": "openai_compat",
                         "cloud_name": cloud,
                         "cloud_base_url": base_url,
-                        "api_key": api_key,
+                        "api_key": "",  # ключ облака читается из хранилища
                         "options": {},
                     }
                     self._save_config()

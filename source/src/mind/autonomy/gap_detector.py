@@ -8,10 +8,10 @@ Detected gap kinds:
     stale_confidence      — fact with low confidence and ``use_count == 0``.
     unconfirmed_inventory — inventory item with no surface_label.
     expired_ttl           — fact older than ttl_days without reuse.
-    unstable_resource     — resource_node lifecycle_state ∈ {drift, failed},
-                            или control_primitive с consecutive_failures > 0
-                            (RG-7 enrichment, см. AUTONOMY_ROADMAP_2026-04-25
-                             «Что делается дальше после закрытия RG»).
+    unstable_resource     — control_primitive с consecutive_failures > 0.
+
+Графовые пробелы (нестабильные узлы, холодный граф, покрытие экранов) сняты
+вместе со сбором по решению сознания (ГР-13); их логика сохранена в ГР-12.
 
 The detector is idempotent: candidates are deduplicated by ``(gap_kind,
 subject)``.
@@ -140,53 +140,18 @@ def _scan_inventory(
     return out
 
 
-# ─── RG-7 enrichment: unstable_resource branch ──────────────────────
-# Roadmap: «gap_detector впервые получает honest stability-сигнал.
-# Создаёт curiosity_candidate{gap_kind=unstable_resource} для
-# resource_nodes с lifecycle_state ∈ {drift, failed} и
-# control_primitives с consecutive_failures > 0».
-UNSTABLE_LIFECYCLE_STATES = ("drift", "failed")
-
-
-def _scan_unstable_resources(
+# ─── unstable_resource: control primitives с серией отказов ─────────
+def _scan_failing_primitives(
     list_entries: Callable[..., dict],
     *,
-    resource_node_type_id: str = "resource_nodes",
     control_primitive_type_id: str = "control_primitives",
 ) -> List[GapCandidate]:
-    """Найти нестабильные ресурсы и control primitives для probe.
+    """Найти control primitives с consecutive_failures > 0 для probe.
 
-    Чисто read-only: читает RG-7 lifecycle и consecutive_failures, не
-    мутирует ничего. Если соответствующих типов нет — возвращает [].
+    Чисто read-only. Если типа нет — возвращает [].
     """
     out: List[GapCandidate] = []
 
-    # resource_nodes: lifecycle_state ∈ {drift, failed}
-    try:
-        res = list_entries(resource_node_type_id, fields=["*"])
-    except Exception:
-        res = {"items": []}
-    for item in res.get("items", []) or []:
-        data = item.get("data") or {}
-        state = str(data.get("lifecycle_state") or "").lower()
-        if state not in UNSTABLE_LIFECYCLE_STATES:
-            continue
-        node_id = item.get("id")
-        if node_id is None:
-            continue
-        # importance: failed >> drift
-        importance = 0.9 if state == "failed" else 0.7
-        out.append(GapCandidate(
-            gap_kind="unstable_resource",
-            subject=f"resource_node:{node_id}",
-            title=f"Re-verify resource_node {node_id} ({state})",
-            importance=importance,
-            expected_info_gain=0.7,
-            cost_estimate=0.3,
-            recency_bonus=0.4,
-        ))
-
-    # control_primitives: consecutive_failures > 0
     try:
         res = list_entries(control_primitive_type_id, fields=["*"])
     except Exception:
@@ -224,7 +189,6 @@ def detect_gaps(
     fact_type_id: str = "world_fact",
     inventory_type_id: str = "inventory_item",
     candidate_type_id: str = "curiosity_candidate",
-    resource_node_type_id: str = "resource_nodes",
     control_primitive_type_id: str = "control_primitives",
     weights=None,
     now: Optional[datetime] = None,
@@ -233,9 +197,8 @@ def detect_gaps(
     candidates = (
         _scan_world_facts(list_entries, fact_type_id=fact_type_id, now=now)
         + _scan_inventory(list_entries, inventory_type_id=inventory_type_id)
-        + _scan_unstable_resources(
+        + _scan_failing_primitives(
             list_entries,
-            resource_node_type_id=resource_node_type_id,
             control_primitive_type_id=control_primitive_type_id,
         )
     )

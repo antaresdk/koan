@@ -1,3 +1,7 @@
+"""Классифицирует ошибки доставки и управляет circuit breaker по каналам.
+Модуль сопоставляет текст ошибок с категориями `FAILURE_REASONS` и формирует структурированные failure-объекты.
+Класс `DeliveryCircuitBreaker` отслеживает повторные неудачи и открывает контур при превышении порога.
+"""
 from __future__ import annotations
 
 import hashlib

@@ -2,12 +2,13 @@
 //  Feed streaming UI helpers: ask_user, tool cards, thinking, and topic search
 // ═══════════════════════════════════════════════════
 
-function renderAskUser(requestId, question, options, defaultVal) {
+function renderAskUser(requestId, question, options, defaultVal, pending = {}) {
   if (!requestId || !question) return '';
   const questionPrefix = _askUserUiText('question_prefix', '❓');
   const inputPlaceholder = _askUserUiText('input_placeholder', 'Введите ответ...');
   const submitLabel = _askUserUiText('submit_label', '➤');
   let html = `<div class="ask-user-block" id="ask-${esc(requestId)}">`;
+  if (!pending.expired) html += '<span class="feed-waiting-label">Ждёт вас</span>';
   html += `<div class="ask-question">${esc(questionPrefix)} ${esc(question)}</div>`;
   if (options && options.length) {
     html += '<div class="ask-options">';
@@ -22,28 +23,48 @@ function renderAskUser(requestId, question, options, defaultVal) {
       onkeydown="if(event.key==='Enter')respondAskUser('${esc(requestId)}',this.value)">
     <button class="ask-submit" onclick="respondAskUser('${esc(requestId)}',this.previousElementSibling.value)">${esc(submitLabel)}</button>
   </div></div>`;
+  if (pending.error) html = html.replace('</div></div>', `</div><div class="ask-error" role="alert">${esc(pending.error)}</div></div>`);
+  if (pending.submitting || pending.expired) html = html.replace(/<(button|input) /g, '<$1 disabled ');
   return html;
 }
 
 async function respondAskUser(requestId, response) {
-  const answeredPrefix = _askUserUiText('answered_prefix', '✓');
-  const emptyResponse = _askUserUiText('empty_response', '(пусто)');
-  const displayResponse = response || emptyResponse;
-  const block = document.getElementById(`ask-${requestId}`);
-  if (block) {
-    block.innerHTML = `<div class="ask-answered">${esc(answeredPrefix)} ${esc(displayResponse)}</div>`;
-  }
-  if (_streamingState) {
-    _streamingState.askLog += `\n**→ ${displayResponse}**\n`;
-  }
+  const state = _streamingState;
+  const pending = state?.pendingAsk;
+  if (!pending || pending.requestId !== requestId || pending.submitting || pending.expired || state.stopping) return false;
+  const repaint = () => {
+    if (_streamingState === state && state.pendingAsk === pending) {
+      state.bodyEl.innerHTML = renderStreamBody(state.toolCards, state.askLog, state.fullText);
+    }
+  };
+  pending.defaultVal = response || '';
+  pending.submitting = true;
+  pending.error = '';
+  repaint();
   try {
-    await fetch('/api/ask_user/respond', {
+    const result = await fetch('/api/ask_user/respond', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ request_id: requestId, response: response || '' }),
     });
+    const data = await result.json();
+    if (!result.ok || data.ok !== true) {
+      pending.expired = result.status === 404;
+      throw new Error(data.error || 'Не удалось отправить ответ. Попробуйте ещё раз.');
+    }
+    // A late response must not rewrite a finished stream or a newer question.
+    if (_streamingState !== state || state.pendingAsk !== pending || state.stopping) return true;
+    const displayResponse = response || _askUserUiText('empty_response', '(пусто)');
+    state.askLog += `\n**${_askUserUiText('answered_prefix', '✓')} ${displayResponse}**\n`;
+    state.pendingAsk = null;
+    state.bodyEl.innerHTML = renderStreamBody(state.toolCards, state.askLog, state.fullText);
+    return true;
   } catch (error) {
-    console.error('ask_user respond error:', error);
+    pending.error = pending.expired ? 'Вопрос уже закрыт или истёк. Дождитесь нового вопроса.' : 'Не удалось отправить ответ. Попробуйте ещё раз.';
+    return false;
+  } finally {
+    pending.submitting = false;
+    repaint();
   }
 }
 
@@ -170,7 +191,11 @@ function renderStreamBody(toolCards, askLog, fullText) {
   const { thinkBlocks, answerText } = _splitThinking(fullText || '');
   return renderToolCards(toolCards)
     + renderThinkingBlocks(thinkBlocks)
-    + renderMarkdown(askLog + answerText);
+    + renderMarkdown(askLog + answerText)
+    + (_streamingState?.pendingAsk ? renderAskUser(
+      _streamingState.pendingAsk.requestId, _streamingState.pendingAsk.question,
+      _streamingState.pendingAsk.options, _streamingState.pendingAsk.defaultVal,
+      _streamingState.pendingAsk) : '');
 }
 
 function feedFilterByTag(tag) {

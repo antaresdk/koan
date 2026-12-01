@@ -22,8 +22,7 @@
 
 Режимы: `housekeep`, `audit`, `rebalance`, `digest`, `monitor`,
 `knowledge_process`, `context_process`, `learn`, `self_review`,
-`channel_sync`, `device_patterns`, `recipe_builder`, `device_learn`,
-`resource_learn`, `resource_graph_task`.
+`channel_sync`, `device_patterns`, `recipe_builder`, `device_learn`.
 
 ## Правила
 
@@ -47,6 +46,11 @@
    Когда пользователь активно общается, `UnifiedExecutor.chat_hold()`
    останавливает subconscious-лэйн, чтобы освободить GPU/модель.
    Conscious-задачи продолжают идти.
+   Постоянная сборка графа ресурсов следует тому же ограничению в отдельном
+   процессе. Она допускается при свободном Koan, бездействии пользователя
+   по политике `activity_monitor.is_user_idle()` и доступной модели. Если
+   условие меняется, проход откладывается на безопасной границе и
+   возобновляется через механизм ожидания событий.
 
 5. **Одинаковая модель в обоих контурах сериализуется.**
    `ModelGate` гарантирует, что один и тот же `model_name` не будет

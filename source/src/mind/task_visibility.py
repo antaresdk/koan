@@ -1,4 +1,8 @@
-﻿from __future__ import annotations
+﻿"""Нормализует и классифицирует задачи ресурсной перепроверки для отображения в интерфейсе.
+Модуль определяет события `resource_recheck` и формирует структурированные поля для их визуализации.
+Главные точки входа: `is_resource_recheck_task`, `is_resource_recheck_feed_entry`, `normalize_task_for_visibility`.
+"""
+from __future__ import annotations
 
 from typing import Any, Dict, Iterable, List
 

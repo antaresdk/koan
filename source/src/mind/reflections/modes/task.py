@@ -7,11 +7,10 @@ import time
 from typing import Optional
 
 from logger import log, _safe_print
-from ..constants import MODE_RESOURCE_GRAPH_TASK, MODE_TASK, CHAIN_BALANCER, CHAIN_USER
+from ..constants import MODE_TASK, CHAIN_BALANCER, CHAIN_USER
 from action_context import ActionContext, build_task_context, build_task_review_context
 from action_executor import execute_action
 from action import Action
-from .resource_learn import execute_resource_recheck_task
 
 
 # Максимум прерываний задачи (watchdog/chat) перед fail
@@ -120,58 +119,6 @@ class TaskMixin:
                 lines.append(f"  → {res}")
         return "\n".join(lines)
 
-    def _finish_fast_task(self, task: dict, task_desc: str, result: str) -> None:
-        task_id = int(task.get("id") or 0)
-        task_title = task.get("title", task.get("description", ""))
-        is_user_task = task.get("source") == "user"
-        self._last_task_steps = []
-
-        if is_user_task:
-            self._task_stack.complete(task_id, result)
-            self._stats["tasks_completed"] += 1
-            self._push_activity("task_done", f"Задача #{task_id} ✅ выполнена (fast-path)")
-            self._push_feed(
-                "task_done",
-                f"✅ {task_title}",
-                    (
-                        f"✅ Задача от пользователя выполнена fast-path.\n"
-                        f"Описание: {task_desc[:300]}\n"
-                        f"Результат: {result[:800]}"
-                    ),
-                {"task_id": task_id, "steps": [], "source": task.get("source", "")},
-                source="task_engine",
-                context_ref=f"feed#{self._task_feed_eid}" if getattr(self, "_task_feed_eid", None) else "",
-                chain=self._task_chain(),
-            )
-            _safe_print(f"\n  \033[92m✅ Задача #{task_id} (fast-path) выполнена\033[0m")
-            return
-
-        self._task_stack.set_reviewing(task_id, result)
-        self._stats["tasks_completed"] += 1
-        self._push_activity("task_reviewing", f"Задача #{task_id} → ревью (fast-path)")
-        self._push_feed(
-            "task_reviewing",
-            task_title,
-            (
-                "Задача выполнена fast-path, результат отправлен на ревью.\n"
-                f"Описание: {task_desc[:300]}\n"
-                f"Результат: {result[:500]}"
-            ),
-            {"task_id": task_id, "steps": [], "fast_path": True},
-            source="task_engine",
-            context_ref=f"feed#{self._task_feed_eid}" if getattr(self, "_task_feed_eid", None) else "",
-            chain=self._task_chain(),
-        )
-        _safe_print(f"\n  \033[36m🔍 Фоновая задача #{task_id} → ревью (fast-path)\033[0m")
-        self._create_task_review(
-            task_id,
-            task_title,
-            task_desc,
-            "reviewing",
-            result,
-            task_feed_eid=getattr(self, "_task_feed_eid", None),
-        )
-
     def _recover_stuck_tasks(self):
         """Fail задачи зависшие в in_progress/reviewing дольше STUCK_TASK_MAX_AGE секунд."""
         if self._task_stack is None:
@@ -261,7 +208,7 @@ class TaskMixin:
             return
 
         self._active = True
-        self._current_mode = getattr(self, "_task_mode_override", MODE_TASK) or MODE_TASK
+        self._current_mode = MODE_TASK
         task_id = task["id"]
         task_title = task.get("title", task.get("description", ""))
         task_desc = task.get("description", "") or task_title
@@ -314,15 +261,6 @@ class TaskMixin:
             self._tools_manager._current_bg_task_id = task_id
 
         try:
-            fast_result = execute_resource_recheck_task(
-                getattr(self, "_entity_manager", None),
-                task,
-            )
-            if fast_result.get("handled"):
-                self._task_abort_reason = None
-                self._finish_fast_task(task, task_desc, str(fast_result.get("result") or ""))
-                return
-
             # ── Фаза 0: Планирование ──
             plan = self._plan_task(task_desc)
 
@@ -696,21 +634,6 @@ class TaskMixin:
             # Clear current task ID on tools manager
             if hasattr(self, '_tools_manager') and self._tools_manager:
                 self._tools_manager._current_bg_task_id = 0
-
-    def _do_resource_graph_task(self):
-        """Execute resource-graph maintenance tasks in a separate balancer stack."""
-        task_stack = getattr(self, "_resource_graph_task_stack", None)
-        if task_stack is None:
-            return
-        previous_stack = self._task_stack
-        previous_override = getattr(self, "_task_mode_override", None)
-        self._task_stack = task_stack
-        self._task_mode_override = MODE_RESOURCE_GRAPH_TASK
-        try:
-            self._do_task()
-        finally:
-            self._task_stack = previous_stack
-            self._task_mode_override = previous_override
 
     def _resume_waiting_parents(self, completed_subtask_id: int, subtask_status: str):
         """Resume parent tasks that were paused waiting for this subtask.

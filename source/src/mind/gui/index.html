@@ -1,10 +1,11 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="ru">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Koan — AI Consciousness</title>
+<title>Koan</title>
 <link rel="stylesheet" href="css/variables.css">
+<link rel="stylesheet" href="css/components.css">
 <link rel="stylesheet" href="css/layout.css">
 <link rel="stylesheet" href="css/sidebar.css">
 <link rel="stylesheet" href="css/chat.css">
@@ -14,7 +15,6 @@
 <link rel="stylesheet" href="css/onboarding.css">
 <link rel="stylesheet" href="css/privacy.css">
 <link rel="stylesheet" href="css/inbox.css">
-<link rel="stylesheet" href="css/ui_polish.css">
 <link rel="stylesheet" href="css/workspace.css">
 <link rel="stylesheet" href="css/resource_graph.css">
 </head>
@@ -24,9 +24,17 @@
 <div class="header">
   <div class="logo">
     <button id="mobileMenuBtn" type="button"></button>
-    <svg class="logo-icon" viewBox="0 0 24 24" width="22" height="22"><circle cx="12" cy="12" r="10" fill="none" stroke="url(#lg)" stroke-width="2"/><circle cx="12" cy="12" r="4" fill="url(#lg)"/><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#6366f1"/><stop offset="100%" stop-color="#a78bfa"/></linearGradient></defs></svg> KOAN</div>
+    <span class="logo-icon" aria-hidden="true"><span class="logo-icon-cutout"><span class="logo-icon-dot"></span></span></span><span class="logo-wordmark">KOAN</span></div>
   <div class="header-right">
-    <div id="headerStatusHost"></div>
+    <a class="header-badge" href="/calibration">Ключ ответов</a>
+    <div id="headerStatusHost">
+    <div class="header-badge header-answering" id="headerAnswering" aria-hidden="true" hidden><span class="header-answer-dot"></span></div>
+    </div>
+    <div class="header-services" id="headerBodyServices" role="group" hidden>
+      <button type="button" class="header-badge header-service" id="headerEyesButton" data-service="eyes" aria-pressed="false" onclick="toggleBodyService('eyes')"><span class="header-service-dot" aria-hidden="true"></span><span class="header-service-label"></span></button>
+      <button type="button" class="header-badge header-service" id="headerAssemblyButton" data-service="assembly" aria-pressed="false" onclick="toggleBodyService('assembly')"><span class="header-service-dot" aria-hidden="true"></span><span class="header-service-label"></span></button>
+    </div>
+    <label class="header-badge header-developer"><span id="headerDeveloperLabel"></span><input class="header-dev-switch" id="headerDeveloperToggle" type="checkbox" onchange="setHeaderDeveloperMode(this)"></label>
   </div>
 </div>
 
@@ -35,49 +43,158 @@
   <!-- Sidebar -->
   <div class="sidebar" id="sidebar">
     <div class="sidebar-tabs" id="sidebarTabs"></div>
+    <nav id="settingsSubnav" class="settings-subnav" aria-label="Разделы настроек" hidden></nav>
     <div class="sidebar-scroll">
       <!-- Tab: Stacks (all stacks overview + item management) -->
-      <div class="tab-pane flex-col active" id="tabStacks">
+
+
+      <!-- Tab: User Requests -->
+
+      <!-- Tab: User Requests -->
+
+
+      <!-- Tab: Kernel capabilities -->
+
+
+      <!-- Tab: Entity Manager -->
+
+
+      <!-- Tab: Persons -->
+      <div class="tab-pane flex-col" id="tabPersons">
+        <div class="mgr-toolbar">
+          <span class="toolbar-label">Persons</span>
+          <span class="count" id="personCount">0</span>
+          <div class="mgr-toolbar-controls" id="tabPersonsControls"></div>
+        </div>
+        <div class="mgr-toolbar person-filters">
+          <input id="personSearchInput" class="entity-search" type="text" placeholder="Поиск по людям" oninput="personMgr.load()">
+          <select id="personAreaFilter" class="channel-cat-select" onchange="personMgr.load()">
+            <option value="">Все области</option>
+          </select>
+          <select id="personImportanceFilter" class="channel-cat-select" onchange="personMgr.load()">
+            <option value="">Любая важность</option>
+            <option value="0.2">≥ 0.2</option>
+            <option value="0.5">≥ 0.5</option>
+            <option value="0.8">≥ 0.8</option>
+          </select>
+          <select id="personLastContactFilter" class="channel-cat-select" onchange="personMgr.load()">
+            <option value="">Любой контакт</option>
+            <option value="7">≤ 7 дн.</option>
+            <option value="30">≤ 30 дн.</option>
+            <option value="90">≤ 90 дн.</option>
+          </select>
+        </div>
+        <div class="mgr-list" id="personMgrList"></div>
+      </div>
+
+      <!-- Tab: Insights -->
+
+      <!-- Tab: Modules -->
+
+      <!-- Tab: Channels (Messenger) -->
+      <div class="tab-pane flex-col" id="tabChannels">
+        <div class="mgr-toolbar">
+          <span class="toolbar-label">Каналы</span>
+          <select id="channelCategoryFilter" class="channel-cat-select" onchange="channelsMgr.load()"></select>
+          <div class="mgr-toolbar-controls" id="tabChannelsControls"></div>
+        </div>
+        <div class="mgr-list" id="channelMgrList"></div>
+      </div>
+
+      <!-- Tab: Resource Graph (dev shortcut → central workspace) -->
+      <div class="tab-pane flex-col" id="tabResourceGraph">
+        <div class="mgr-toolbar">
+          <span class="toolbar-label">Граф ресурсов</span>
+          <div class="mgr-toolbar-controls" id="tabResourceGraphControls"></div>
+        </div>
+        <div class="workspace-shortcut-note" id="resourceGraphShortcutNote">
+          Граф открывается в центральной рабочей области.
+          <button type="button" class="btn" onclick="workspaceMgr.open('resource-graph')">Открыть граф</button>
+        </div>
+      </div>
+
+      <!-- Tab: Identity Graph -->
+      <div class="tab-pane flex-col" id="tabIdentityGraph">
+        <div class="mgr-toolbar">
+          <span class="toolbar-label">Граф идентичностей</span>
+          <div class="mgr-toolbar-controls" id="tabIdentityGraphControls"></div>
+        </div>
+        <div class="mgr-list" id="identityGraphHealthList"></div>
+      </div>
+
+    </div>
+    <div class="sidebar-data-footer" id="sidebarDataFooter" hidden>
+      <svg class="sidebar-data-marker" width="10" height="10" viewBox="0 0 10 10" aria-hidden="true" focusable="false"><rect x="0.75" y="0.75" width="8.5" height="8.5" rx="2" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>
+      <span id="sidebarDataPath"></span>
+    </div>
+  </div>
+  <button id="sidebarToggle" type="button" class="sidebar-toggle"></button>
+  <div id="sidebarOverlay"></div>
+
+  <!-- Workspace: Chat / Channels / Resource Graph -->
+  <div class="chat-area workspace-host">
+    <nav class="workspace-tabs" id="workspaceTabs"></nav>
+    <div class="workspace-body">
+      <section class="workspace-panel workspace-page workspace-inbox" id="tabInbox" aria-labelledby="inboxPageTitle" hidden>
+        <div class="mgr-toolbar inbox-page-header">
+          <h1 class="toolbar-label inbox-page-title" id="inboxPageTitle" tabindex="-1" data-workspace-heading>Ждёт вас</h1>
+          <span class="chip-status mgr-chip pending" id="inboxPendingBadge" hidden>0</span>
+          <div class="inbox-toolbar" id="inboxFilterBar"></div>
+          <div class="mgr-toolbar-controls" id="tabInboxControls"></div>
+        </div>
+        <div class="mgr-list inbox-list" id="inboxMgrList"></div>
+      </section>
+      <section class="workspace-panel workspace-page manager-page" id="tabInsights" aria-labelledby="insightsPageTitle" hidden>
+        <h1 class="manager-page-title" id="insightsPageTitle" tabindex="-1" data-workspace-heading>Инсайты и уроки</h1>
+        <div class="mgr-toolbar">
+          <span class="toolbar-label">Инсайты и уроки</span>
+          <span class="count insight-count" id="insightCount">0</span>
+          <div class="mgr-toolbar-controls" id="tabInsightsControls"></div>
+        </div>
+        <div class="mgr-list" id="insightMgrList"></div>
+      </section>
+
+      <section class="workspace-panel workspace-page manager-page" id="tabModules" aria-labelledby="modulesPageTitle" hidden>
+        <h1 class="manager-page-title" id="modulesPageTitle" tabindex="-1" data-workspace-heading>Модули</h1>
+        <div class="sidebar-section modules-tools-heading" id="tabModulesSectionTools">
+          <h3 id="tabModulesTitleTools">Инструменты <span class="count" id="totalTools">0</span></h3>
+          <div id="toolsPanel"></div>
+        </div>
+        <div class="sidebar-section" id="tabModulesSectionProjects">
+          <h3 id="tabModulesTitleProjects">Проекты <span class="count" id="projCount">0</span></h3>
+          <div id="projPanel"><div class="mgr-loading">Загрузка...</div></div>
+        </div>
+      </section>
+
+      <div class="workspace-panel workspace-page manager-page" id="tabStacks" aria-labelledby="tabStacksHeading" hidden>
+        <h1 id="tabStacksHeading" class="manager-page-title" tabindex="-1" data-workspace-heading>Стеки и автономия</h1>
         <div class="mgr-toolbar">
           <span class="toolbar-label">Стеки</span>
           <span class="balance-badge" id="stacksBalanceBadge" title="Уровень загрузки"></span>
-          <div class="mgr-toolbar-controls" id="tabStacksControls" style="margin-left:auto;display:flex;gap:4px"></div>
+          <div class="mgr-toolbar-controls" id="tabStacksControls"></div>
         </div>
         <div class="mgr-list" id="stackMgrList"></div>
-        <div class="mgr-toolbar" style="margin-top:8px">
+        <div class="mgr-toolbar">
           <span class="toolbar-label">Автономия</span>
-          <span class="mgr-hint" id="autonomyHint" style="margin-left:6px;color:var(--text-faint);font-size:11px">контуры обработки, уходящие в LLM</span>
+          <span class="mgr-hint" id="autonomyHint">контуры обработки, уходящие в LLM</span>
         </div>
         <div class="mgr-list" id="autonomyMgrList"></div>
       </div>
-
-      <!-- Tab: User Requests -->
-      <div class="tab-pane flex-col" id="tabInbox">
-        <div class="mgr-toolbar">
-          <span class="toolbar-label">Inbox</span>
-          <span class="mgr-badge pending" id="inboxPendingBadge" style="margin-left:6px;display:none">0</span>
-          <div class="mgr-toolbar-controls" id="tabInboxControls" style="margin-left:auto;display:flex;gap:4px"></div>
-        </div>
-        <div class="inbox-toolbar" id="inboxFilterBar"></div>
-        <div class="mgr-list inbox-list" id="inboxMgrList"></div>
-      </div>
-
-      <!-- Tab: User Requests -->
-      <div class="tab-pane flex-col" id="tabUserRequests">
+      <div class="workspace-panel workspace-page manager-page" id="tabUserRequests" aria-labelledby="tabUserRequestsHeading" hidden>
+        <h1 id="tabUserRequestsHeading" class="manager-page-title" tabindex="-1" data-workspace-heading>Запросы Koan</h1>
         <div class="mgr-toolbar">
           <span class="toolbar-label">Запросы к пользователю</span>
-          <span class="mgr-badge pending" id="userReqPendingBadge" style="margin-left:6px;display:none">0</span>
-          <div class="mgr-toolbar-controls" id="tabUserRequestsControls" style="margin-left:auto;display:flex;gap:4px"></div>
+          <span class="chip-status mgr-chip pending" id="userReqPendingBadge" hidden>0</span>
+          <div class="mgr-toolbar-controls" id="tabUserRequestsControls"></div>
         </div>
         <div class="mgr-list" id="userReqMgrList"></div>
       </div>
-
-      <!-- Tab: Kernel capabilities -->
-      <div class="tab-pane flex-col" id="tabKernel">
+      <div class="workspace-panel workspace-page manager-page" id="tabKernel" aria-labelledby="tabKernelHeading" hidden>
+        <h1 id="tabKernelHeading" class="manager-page-title" tabindex="-1" data-workspace-heading>Ядро</h1>
         <div class="mgr-toolbar">
           <span class="toolbar-label">Kernel capabilities</span>
-          <span class="mgr-badge" id="kernelStatusBadge" style="margin-left:6px">ready</span>
-          <div class="mgr-toolbar-controls" id="tabKernelControls" style="margin-left:auto;display:flex;gap:4px"></div>
+          <span class="chip-status mgr-chip" id="kernelStatusBadge">ready</span>
+          <div class="mgr-toolbar-controls" id="tabKernelControls"></div>
         </div>
         <div class="kernel-panel">
           <label class="kernel-field">
@@ -105,7 +222,7 @@
             <span>Saved target</span>
             <div class="kernel-target-controls">
               <input id="kernelTargetSearch" type="search" placeholder="search targets" spellcheck="false" oninput="kernelMgr.renderTargetPicker()">
-              <button class="btn" type="button" onclick="kernelMgr.refreshTargets()">Refresh</button>
+              <button class="btn btn-default" type="button" onclick="kernelMgr.refreshTargets()">Refresh</button>
             </div>
             <select id="kernelTargetPicker" onchange="kernelMgr.applyTargetPicker()">
               <option value="">Loading targets...</option>
@@ -116,7 +233,7 @@
             <span>Intent / message</span>
             <textarea id="kernelIntent" rows="3" placeholder="for send_message: text to approve"></textarea>
           </label>
-          <button class="btn primary kernel-run-btn" type="button" onclick="kernelMgr.run()">Run</button>
+          <button class="btn btn-primary kernel-run-btn" type="button" onclick="kernelMgr.run()">Run</button>
           <div class="kernel-result" id="kernelResult">
             <div class="kernel-answer" id="kernelAnswer">Run a capability to see its answer.</div>
             <pre class="kernel-packet" id="kernelPacket"></pre>
@@ -124,144 +241,75 @@
         </div>
         <div class="mgr-toolbar kernel-subtoolbar">
           <span class="toolbar-label">Pending approvals</span>
-          <span class="mgr-badge pending" id="kernelApprovalCount" style="margin-left:6px;display:none">0</span>
+          <span class="chip-status mgr-chip pending" id="kernelApprovalCount" hidden>0</span>
         </div>
         <div class="mgr-list kernel-approval-list" id="kernelApprovalList"></div>
       </div>
-
-      <!-- Tab: Entity Manager -->
-      <div class="tab-pane flex-col" id="tabEntities">
+      <div class="workspace-panel workspace-page manager-page" id="tabEntities" aria-labelledby="tabEntitiesHeading" hidden>
+        <h1 id="tabEntitiesHeading" class="manager-page-title" tabindex="-1" data-workspace-heading>Сущности</h1>
         <div class="mgr-toolbar" id="entityToolbar">
-          <div class="mgr-toolbar-controls" id="tabEntityHeaderControls" style="display:flex;gap:4px;align-items:center;width:100%"></div>
+          <div class="mgr-toolbar-controls" id="tabEntityHeaderControls"></div>
         </div>
-        <div class="mgr-toolbar entity-controls" id="entitySubToolbar" style="display:none">
-          <div class="mgr-toolbar-controls" id="tabEntitiesControls" style="display:flex;gap:8px;align-items:center;width:100%"></div>
+        <div class="mgr-toolbar entity-controls" id="entitySubToolbar" hidden>
+          <div class="mgr-toolbar-controls" id="tabEntitiesControls"></div>
         </div>
         <div class="mgr-list" id="entityMgrList"></div>
       </div>
-
-      <!-- Tab: Persons -->
-      <div class="tab-pane flex-col" id="tabPersons">
-        <div class="mgr-toolbar">
-          <span class="toolbar-label">Persons</span>
-          <span class="count" id="personCount" style="margin-left:6px">0</span>
-          <div class="mgr-toolbar-controls" id="tabPersonsControls" style="margin-left:auto;display:flex;gap:4px"></div>
+      <section class="workspace-panel workspace-person" id="workspacePanelPerson" hidden></section>
+      <section class="workspace-panel workspace-page workspace-privacy" id="workspacePanelPrivacy" aria-labelledby="privacyPageTitle" hidden>
+        <div class="privacy-panel-head">
+          <h1 id="privacyPageTitle" tabindex="-1" data-workspace-heading>Данные и приватность</h1>
+          <button type="button" id="privacyCloseBtn">Назад</button>
         </div>
-        <div class="mgr-toolbar person-filters" style="gap:8px;flex-wrap:wrap">
-          <input id="personSearchInput" class="entity-search" type="text" placeholder="Поиск по людям" oninput="personMgr.load()">
-          <select id="personAreaFilter" class="channel-cat-select" onchange="personMgr.load()">
-            <option value="">Все области</option>
-          </select>
-          <select id="personImportanceFilter" class="channel-cat-select" onchange="personMgr.load()">
-            <option value="">Любая важность</option>
-            <option value="0.2">≥ 0.2</option>
-            <option value="0.5">≥ 0.5</option>
-            <option value="0.8">≥ 0.8</option>
-          </select>
-          <select id="personLastContactFilter" class="channel-cat-select" onchange="personMgr.load()">
-            <option value="">Любой контакт</option>
-            <option value="7">≤ 7 дн.</option>
-            <option value="30">≤ 30 дн.</option>
-            <option value="90">≤ 90 дн.</option>
-          </select>
-        </div>
-        <div class="mgr-list" id="personMgrList"></div>
-      </div>
-
-      <!-- Tab: Insights -->
-      <div class="tab-pane flex-col" id="tabInsights">
-        <div class="mgr-toolbar">
-          <span class="toolbar-label">Инсайты и уроки</span>
-          <span class="count" id="insightCount" style="margin-left:6px">0</span>
-          <div class="mgr-toolbar-controls" id="tabInsightsControls" style="margin-left:auto;display:flex;gap:4px"></div>
-        </div>
-        <div class="mgr-list" id="insightMgrList"></div>
-      </div>
-
-      <!-- Tab: Modules -->
-      <div class="tab-pane" id="tabModules">
-        <div class="sidebar-section" id="tabModulesSectionTools" style="border-bottom:none">
-          <h3 id="tabModulesTitleTools">Инструменты <span class="count" id="totalTools">0</span></h3>
-        </div>
-        <div id="toolsPanel"></div>
-        <div class="sidebar-section" id="tabModulesSectionProjects">
-          <h3 id="tabModulesTitleProjects">Проекты <span class="count" id="projCount">0</span></h3>
-          <div id="projPanel"><div style="color:var(--text-faint);font-size:13px">Загрузка...</div></div>
-        </div>
-      </div>
-
-      <!-- Tab: Channels (Messenger) -->
-      <div class="tab-pane flex-col" id="tabChannels">
-        <div class="mgr-toolbar">
-          <span class="toolbar-label">Каналы</span>
-          <select id="channelCategoryFilter" class="channel-cat-select" onchange="channelsMgr.load()"></select>
-          <div class="mgr-toolbar-controls" id="tabChannelsControls" style="margin-left:auto;display:flex;gap:4px"></div>
-        </div>
-        <div class="mgr-list" id="channelMgrList"></div>
-      </div>
-
-      <!-- Tab: Connections -->
-      <div class="tab-pane flex-col" id="tabConnections">
-        <div class="mgr-toolbar">
-          <span class="toolbar-label">Connections</span>
-          <div class="mgr-toolbar-controls" id="tabConnectionsControls" style="margin-left:auto;display:flex;gap:4px"></div>
-        </div>
-        <div class="mgr-list" id="connectionMgrList"></div>
-      </div>
-
-      <!-- Tab: Resource Graph (dev shortcut → central workspace) -->
-      <div class="tab-pane flex-col" id="tabResourceGraph">
-        <div class="mgr-toolbar">
-          <span class="toolbar-label">Граф ресурсов</span>
-          <div class="mgr-toolbar-controls" id="tabResourceGraphControls" style="margin-left:auto;display:flex;gap:4px"></div>
-        </div>
-        <div class="workspace-shortcut-note" id="resourceGraphShortcutNote">
-          Граф открывается в центральной рабочей области.
-          <button type="button" class="btn" style="margin-top:8px" onclick="workspaceMgr.open('resource-graph')">Открыть граф</button>
-        </div>
-      </div>
-
-      <!-- Tab: Identity Graph -->
-      <div class="tab-pane flex-col" id="tabIdentityGraph">
-        <div class="mgr-toolbar">
-          <span class="toolbar-label">Граф идентичностей</span>
-          <div class="mgr-toolbar-controls" id="tabIdentityGraphControls" style="margin-left:auto;display:flex;gap:4px"></div>
-        </div>
-        <div class="mgr-list" id="identityGraphHealthList"></div>
-      </div>
-
+        <div id="privacyPanelBody"></div>
+      </section>
       <!-- Tab: Satellites (Devices) -->
-      <div class="tab-pane flex-col" id="tabSatellites">
+      <div class="workspace-panel workspace-page" id="tabSatellites" hidden>
         <div class="mgr-toolbar">
-          <span class="toolbar-label">Устройства</span>
-          <span class="count" id="satCount" style="margin-left:6px">0</span>
-          <div class="mgr-toolbar-controls" id="tabSatellitesControls" style="margin-left:auto;display:flex;gap:4px"></div>
+          <span class="toolbar-label" role="heading" aria-level="1" tabindex="-1" data-workspace-heading>Устройства</span>
+          <span class="count" id="satCount">0</span>
+          <div class="mgr-toolbar-controls" id="tabSatellitesControls"></div>
         </div>
         <div class="sat-relay-status" id="satRelayStatus"></div>
         <div class="mgr-list" id="satMgrList"></div>
       </div>
 
-      <!-- Tab: Settings (Model Selection) -->
-      <div class="tab-pane flex-col" id="tabSettings">
+      <!-- Tab: Connections -->
+      <section class="workspace-panel workspace-page workspace-connections manager-page" id="tabConnections" aria-labelledby="connectionsPageTitle" hidden>
         <div class="mgr-toolbar">
-          <span class="toolbar-label">Модели и провайдеры</span>
-          <div class="mgr-toolbar-controls" id="tabSettingsControls" style="margin-left:auto;display:flex;gap:4px"></div>
+          <h1 class="manager-page-title" id="connectionsPageTitle" tabindex="-1" data-workspace-heading>Соединения</h1>
+          <div class="mgr-toolbar-controls" id="tabConnectionsControls"></div>
+        </div>
+        <div class="mgr-list" id="connectionMgrList"></div>
+      </section>
+
+      <!-- Tab: Settings (Model Selection) -->
+      <div class="workspace-panel workspace-page workspace-settings" id="tabSettings" hidden>
+        <div class="mgr-toolbar">
+          <span class="toolbar-label" role="heading" aria-level="1" tabindex="-1" data-workspace-heading>Настройки</span>
+          <div class="mgr-toolbar-controls" id="tabSettingsControls"></div>
         </div>
         <div class="settings-panel" id="settingsPanel"></div>
       </div>
 
       <!-- Tab: Info -->
-      <div class="tab-pane" id="tabInfo">
+      <div class="workspace-panel workspace-page activity-grid" id="tabInfo" hidden>
+        <div class="activity-page-header">
+          <div><h1 class="workspace-page-title" tabindex="-1" data-workspace-heading>Активность</h1>
+            <p class="activity-page-note">Текущее состояние Koan. Открытие страницы не ускоряет фоновую работу.</p></div>
+          <button type="button" class="activity-refresh" id="activityRefresh" onclick="refreshActivityPage()">Обновить</button>
+        </div>
         <!-- Activity status -->
-        <div class="activity-section" id="tabInfoSectionActivity">
+        <div class="activity-section activity-card" id="tabInfoSectionActivity" data-load-state="loading">
+          <p class="activity-load-state" id="activityStateActivity" role="status">Загрузка…</p>
           <div class="activity-header">
             <div class="activity-pulse idle" id="activityPulse"></div>
-            Активность
+            <h2>Сейчас в работе</h2>
             <span class="balance-badge" id="balanceBadge" title="Уровень загрузки"></span>
           </div>
           <div class="mode-bar" id="modeBar">
             <div class="mode-dot"></div>
-            <span class="mode-label" id="modeLabel">Ожидание</span>
+            <span class="mode-label" id="modeLabel">—</span>
             <span class="mode-iter" id="modeIter"></span>
           </div>
           <!-- Current process detail -->
@@ -269,24 +317,32 @@
         </div>
 
         <!-- Active stacks summary -->
-        <div class="sidebar-section" id="tabInfoSectionActiveStacks">
-          <h3 id="tabInfoTitleActiveStacks">Активные стеки</h3>
-          <div id="activeStacksPanel"><div style="color:var(--text-faint);font-size:13px">Загрузка...</div></div>
+        <div class="sidebar-section activity-card" id="tabInfoSectionActiveStacks" data-load-state="loading">
+          <p class="activity-load-state" id="activityStateActiveStacks" role="status">Загрузка…</p>
+          <h2 id="tabInfoTitleActiveStacks">Активные стеки</h2>
+          <div id="activeStacksPanel"></div>
         </div>
 
-        <div class="sidebar-section" id="tabInfoSectionStatus">
-          <h3 id="tabInfoTitleStatus">Статус</h3>
+        <div class="sidebar-section activity-card" id="tabInfoSectionStatus" data-load-state="loading">
+          <p class="activity-load-state" id="activityStateStatus" role="status">Загрузка…</p>
+          <h2 id="tabInfoTitleStatus">Статус</h2>
           <div id="statusPanel">
             <div class="stat-item"><span class="label">Модель</span><span class="value" id="statModel">—</span></div>
-            <div class="stat-item"><span class="label">Сервер</span><span class="value ok" id="statServer">—</span></div>
+            <div class="stat-item"><span class="label">Сервер</span><span class="value" id="statServer">—</span></div>
             <div class="stat-item"><span class="label">Инструменты</span><span class="value" id="statTools">—</span></div>
             <div class="stat-item"><span class="label">Категории</span><span class="value" id="statCats">—</span></div>
             <div class="stat-item"><span class="label">Плагины</span><span class="value" id="statPlugins">—</span></div>
             <div class="stat-item"><span class="label">Размышления</span><span class="value" id="statReflect">—</span></div>
+            <!-- T-1404: постоянный бейдж деградации ключа хранилища паролей -->
+            <div class="stat-item" id="statCredKeyRow" hidden>
+              <span class="label">Ключ паролей</span>
+              <span class="value warn" id="statCredKey">—</span>
+            </div>
           </div>
         </div>
-        <div class="sidebar-section" id="tabInfoSectionTokens">
-          <h3 id="tabInfoTitleTokens">Токены</h3>
+        <div class="sidebar-section activity-card" id="tabInfoSectionTokens" data-load-state="loading">
+          <p class="activity-load-state" id="activityStateTokens" role="status">Загрузка…</p>
+          <h2 id="tabInfoTitleTokens">Токены</h2>
           <div id="tokenPanel">
             <div class="stat-item"><span class="label">Вызовов LLM</span><span class="value" id="tokCalls">—</span></div>
             <div class="stat-item"><span class="label">Токены (оценка)</span><span class="value" id="tokEst">—</span></div>
@@ -295,35 +351,35 @@
             <div class="stat-item"><span class="label">За час</span><span class="value" id="tokHour">—</span></div>
           </div>
         </div>
-        <div class="sidebar-section" id="tabInfoSectionReflections">
-          <h3 id="tabInfoTitleReflections">Размышления <span class="count" id="reflCount">0</span></h3>
+        <div class="sidebar-section activity-card" id="tabInfoSectionReflections" data-load-state="loading">
+          <p class="activity-load-state" id="activityStateReflections" role="status">Загрузка…</p>
+          <h2 id="tabInfoTitleReflections">Размышления <span class="count" id="reflCount">—</span></h2>
           <div id="reflPanel"></div>
         </div>
-        <div class="sidebar-section" id="tabInfoSectionTasks">
-          <h3 id="tabInfoTitleTasks">Задачи <span class="count" id="taskCount">0</span></h3>
+        <div class="sidebar-section activity-card" id="tabInfoSectionTasks" data-load-state="loading">
+          <p class="activity-load-state" id="activityStateTasks" role="status">Загрузка…</p>
+          <h2 id="tabInfoTitleTasks">Задачи <span class="count" id="taskCount">—</span></h2>
           <div id="taskPanel"></div>
         </div>
       </div>
-    </div>
-  </div>
-  <button id="sidebarToggle" type="button" class="sidebar-toggle"></button>
-  <div id="sidebarOverlay"></div>
-
-  <!-- Workspace: Chat / Channels / Resource Graph -->
-  <div class="chat-area workspace-host" style="position:relative">
-    <nav class="workspace-tabs" id="workspaceTabs" aria-label="Workspace"></nav>
-    <div class="workspace-body">
       <div class="workspace-panel active" id="workspacePanelChat" data-workspace="chat">
         <div class="workspace-channels-placeholder" id="workspaceChannelsPlaceholder" hidden>
           Выберите канал в боковой панели — переписка откроется здесь.
         </div>
         <div id="chatOverlayControls"></div>
+        <div class="feed-header" id="feedHeader" aria-label="Лента">
+          <span class="feed-header-title" id="feedHeaderTitle"></span>
+          <div class="feed-density" role="group" aria-label="Плотность ленты">
+            <button class="feed-density-btn" type="button" data-feed-density="dense" aria-pressed="false"></button>
+            <button class="feed-density-btn" type="button" data-feed-density="expanded" aria-pressed="true"></button>
+          </div>
+        </div>
         <div class="messages" id="messages"></div>
         <div class="input-area">
-      <div class="feed-selection-bar" id="feedSelectionBar" style="display:none">
+      <div class="feed-selection-bar" id="feedSelectionBar" hidden>
         <span id="feedSelectionLabel">Выбрано:</span>
         <strong id="feedSelCount">0</strong>
-        <div id="feedSelectionControls" style="margin-left:auto;display:flex;gap:8px"></div>
+        <div id="feedSelectionControls"></div>
       </div>
       <div class="context-area" id="contextArea"></div>
       <div class="paste-popover" id="pastePopover">
@@ -335,7 +391,8 @@
         </div>
       </div>
       <div class="input-wrap">
-        <div id="chatInputControls" style="display:flex;gap:6px"></div>
+        <button class="paste-ctx-btn chat-mode-btn" id="chatModeBtn" type="button" onclick="toggleChatMode()">Фид</button>
+        <div id="chatInputControls"></div>
         <textarea id="input" placeholder="Напишите сообщение..." rows="1"
           onkeydown="handleKey(event)" oninput="autoResize(this)"></textarea>
         <button class="send-btn" id="sendBtn" onclick="send()"><svg viewBox="0 0 20 20" width="18" height="18"><path d="M17 10L3 3l4 7-4 7z" fill="currentColor"/></svg></button>
@@ -391,11 +448,15 @@
 <script src="js/context.js"></script>
 <script src="feed_shared.js"></script>
 <script src="js/feed.js"></script>
+<script src="js/feed_sentinel.js"></script>
+<script src="js/feed_density.js"></script>
 <script src="js/feed_entry.js"></script>
 <script src="js/feed_detail.js"></script>
 <script src="js/feed_stream.js"></script>
 <script src="js/feed_stream_ui.js"></script>
+<script src="js/chat_mode.js"></script>
 <script src="js/sidebar.js"></script>
+<script src="js/tool_card.js"></script>
 <script src="js/background.js"></script>
 <script src="js/events.js"></script>
 <script src="js/managers.js"></script>
@@ -403,6 +464,7 @@
 <script src="js/settings.js"></script>
 <script src="js/onboarding.js"></script>
 <script src="js/privacy.js"></script>
+<script src="js/body_services.js"></script>
 <script src="js/init.js"></script>
 </body>
 </html>

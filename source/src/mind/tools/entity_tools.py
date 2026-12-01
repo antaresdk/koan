@@ -204,9 +204,13 @@ class EntityToolsMixin:
         if type_id in ("tasks", "memories", "contexts", "projects",
                        "memory", "context", "journal", "logs", "config"):
             return {"success": False, "error": f"Тип '{type_id}' встроенный — нельзя удалить"}
-        # Удаляем авто-инструменты ДО удаления типа
-        self._unregister_entity_tools_for(type_id)
-        return self.entity_manager.remove_type(type_id)
+        drop_entries = kwargs.get("drop_entries") in (True, "true", "True", 1, "1")
+        result = self.entity_manager.remove_type(type_id, drop_entries=drop_entries)
+        # Авто-инструменты снимаются только за удалённым типом: при отказе
+        # (реестровый тип, записи без drop_entries) тип жив и инструменты нужны.
+        if result.get("success"):
+            self._unregister_entity_tools_for(type_id)
+        return result
 
     def _entity_add(self, **kwargs):
         """Добавить запись в сущность (пользовательские типы)."""
@@ -309,6 +313,10 @@ class EntityToolsMixin:
         if entity_type in ("memories", "memory", "contexts", "context", "projects", "project"):
             return {"success": False, "error": f"Тип '{entity_type}' встроенный — entity_remove не поддерживает его."}
 
+        owns_files = getattr(self.entity_manager, "_owns_files", None)
+        if callable(owns_files) and owns_files(entity_type) is True:
+            # ARCH-3437 С11, «Q-170 в»: запись с файлами Koan только просит удалить, удаляет человек.
+            return self.entity_manager.request_delete(entity_type, int(entity_id), kwargs.get("reason", ""))
         return self.entity_manager.remove_entry(entity_type, int(entity_id))
 
     # ─── External Entity Managers ───

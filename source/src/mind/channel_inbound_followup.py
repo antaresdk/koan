@@ -1,3 +1,7 @@
+"""Обрабатывает inbound-сообщения после verified MVP send с привязкой к активным watch.
+Модуль обеспечивает приватность и идентификацию входящих данных, создавая draft следующего действия.
+Основной класс `ChannelInboundFollowupProcessor` управляет жизненным циклом watch и классификацией.
+"""
 from __future__ import annotations
 
 import hashlib

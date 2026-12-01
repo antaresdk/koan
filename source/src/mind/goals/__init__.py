@@ -1,7 +1,7 @@
 """User Goals & Values Layer (UGVL) — карта зон жизни и health.
 
 Identity substrate реализован в `ugvl/` (person_resolver). Life areas/goals — design
-(см. compass/system/layers.md).
+(см. docs/system/layers.md).
 
 Архитектурные ограничения:
 - НЕ импортирует actuator-ы (только наблюдает).

@@ -20,4 +20,4 @@ FILE OPERATIONS:
    {{"tool": "insert_at_line", "args": {{"path": "file.py", "line": 5, "content": ["import os"]}}}}
    ```
 
-Rules: read_file before replace. In Python code use FORWARD slashes: 'C:/projects/...'.
+Rules: read_file before replace. Resolve paths against the configured workspace; in Python code use FORWARD slashes, for example 'source/file.py'.

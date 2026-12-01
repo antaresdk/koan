@@ -9,7 +9,7 @@ SmartLook — единый фасад для всех визуальных за�
   GLANCE  — быстро понять что на экране (~480px, BRIEF prompt)
   READ    — разобраться подробно (~1024px, STANDARD prompt)
   LOCATE  — координаты элементов (native, LOCATE prompt)
-  SAVE    — просто сохранить файл без LLM
+  SAVE    — сохранить отдельный PNG для каждого вызова без LLM
 
 Цели (target) — ЧТО смотрим:
   DESKTOP  — локальный ПК (mss / PIL.ImageGrab)
@@ -35,7 +35,13 @@ import time as _time
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
+from threading import Lock
 from typing import Optional, List, Dict, Tuple, Any
+from uuid import uuid4
+
+from mind.block_refs import sha256_bytes
+from mind.storage import atomic_write
+from vision_describer import VisionMode, _VisionSource
 
 try:
     from logger import log
@@ -130,13 +136,15 @@ class LookResult:
 def _resize_and_encode(raw_png: bytes, mode: LookMode) -> Tuple[bytes, int, int, int, int]:
     """Возвращает (bytes_for_save, width, height, orig_w, orig_h)."""
     try:
+        from mind.recorder.frames import derived_frame
         from PIL import Image
     except Exception:
         # Нет PIL — сохраняем как есть
         return raw_png, 0, 0, 0, 0
 
     try:
-        img = Image.open(_io.BytesIO(raw_png))
+        descriptor = derived_frame(raw_png)
+        img = descriptor.view()
     except Exception:
         return raw_png, 0, 0, 0, 0
 
@@ -147,7 +155,7 @@ def _resize_and_encode(raw_png: bytes, mode: LookMode) -> Tuple[bytes, int, int,
     if max_dim and (orig_w > max_dim or orig_h > max_dim):
         ratio = min(max_dim / orig_w, max_dim / orig_h)
         new_w, new_h = int(orig_w * ratio), int(orig_h * ratio)
-        img = img.resize((new_w, new_h), Image.LANCZOS)
+        img = descriptor.view(spec={"size": (new_w, new_h), "resample": Image.LANCZOS})
     else:
         new_w, new_h = orig_w, orig_h
 
@@ -163,6 +171,19 @@ def _resize_and_encode(raw_png: bytes, mode: LookMode) -> Tuple[bytes, int, int,
 
 # ── SmartLook ─────────────────────────────────
 
+@dataclass(frozen=True)
+class _Snapshot:
+    path: str
+    scope: tuple
+    pin: str
+
+    def read(self):
+        source = _VisionSource.from_path(self.path, scope=self.scope)
+        if sha256_bytes(source.data) != self.pin:
+            raise ValueError("source_changed")
+        return source
+
+
 class SmartLook:
     """Единый сервис просмотра: capture + vision в одной точке."""
 
@@ -173,8 +194,8 @@ class SmartLook:
         self.data_root = Path(data_root)
         self.vd = vision_describer
         self.tm = tools_manager  # нужен для вызовов plugin:relay_connect, plugin:web_browser
-        # Кэш последних снимков по (target, device_hint) — для implicit compare
-        self._last_snapshot: Dict[str, str] = {}
+        self._last_snapshot: Dict[tuple, _Snapshot] = {}
+        self._snapshot_lock = Lock()
 
     # ─── Публичное API ────────────────────────
 
@@ -204,14 +225,9 @@ class SmartLook:
                       f"{', '.join(x.value for x in LookMode)}",
             )
 
-        # Для COMPARE нужна "before" картинка
-        if m == LookMode.COMPARE:
-            key = self._cache_key(t, device_hint, target_device_id)
-            before_path = path_before or self._last_snapshot.get(key)
-
         # Делаем capture
         try:
-            raw_png = self._capture(
+            capture = self._capture(
                 target=t, path=path, bbox=bbox, monitor=monitor,
                 device_hint=device_hint, target_device_id=target_device_id,
                 full_page=full_page,
@@ -222,6 +238,9 @@ class SmartLook:
                 error=f"Capture failed: {e}",
             )
 
+        source = capture if isinstance(capture, _VisionSource) else None
+        raw_png = source.data if source else capture
+        scope = source.scope if source else self._capture_scope(t, path, bbox, monitor, full_page)
         if not raw_png:
             return LookResult(
                 success=False, target=t.value, mode=m.value,
@@ -233,28 +252,29 @@ class SmartLook:
 
         # Сохраняем файл
         saved_path = self._save(data, target=t, mode=m, subdir=subdir, label=label)
+        save_failed = m == LookMode.SAVE and not saved_path
 
         result = LookResult(
-            success=True,
+            success=not save_failed,
             path=saved_path,
             width=w, height=h,
             orig_width=orig_w, orig_height=orig_h,
             target=t.value, mode=m.value,
+            error="Не удалось сохранить снимок" if save_failed else "",
         )
-
-        # Для COMPARE запоминаем текущий снимок для следующего вызова
-        if m == LookMode.COMPARE:
-            key = self._cache_key(t, device_hint, target_device_id)
-            self._last_snapshot[key] = saved_path
 
         # Для SAVE — на этом всё, без LLM
         if m == LookMode.SAVE:
             return result
 
-        # LLM-анализ
         try:
-            self._analyze(result, data=data, mode=m, question=question,
-                          before_path=before_path if m == LookMode.COMPARE else None)  # type: ignore[arg-type]
+            previous = (self._remember_snapshot(scope, saved_path, data, path_before)
+                        if m == LookMode.COMPARE else None)
+            if source is None:
+                source = (_VisionSource.from_path(path, scope=scope, data=raw_png)
+                          if t == LookTarget.FILE else _VisionSource(raw_png, scope))
+            self._analyze(result, source=source, mode=m, question=question,
+                          before_path=path_before, previous=previous)
         except Exception as e:
             log.warn("smart_look", f"Vision analyze failed: {e}")
             result.extra["vision_error"] = str(e)
@@ -309,16 +329,37 @@ class SmartLook:
             return False
         return False
 
-    def _cache_key(self, t: LookTarget, device_hint: str, target_device_id: str) -> str:
-        return f"{t.value}:{target_device_id or device_hint or ''}"
+    def _remember_snapshot(self, scope, saved_path, data, path_before):
+        explicit = Path(path_before).absolute() if path_before else None
+        with self._snapshot_lock:
+            if explicit is None:
+                previous = self._last_snapshot.get(scope)
+            else:
+                previous = next((item for item in self._last_snapshot.values()
+                                 if Path(item.path).absolute() == explicit), None)
+            if saved_path:
+                self._last_snapshot.pop(scope, None)
+                self._last_snapshot[scope] = _Snapshot(saved_path, scope, sha256_bytes(data))
+                if len(self._last_snapshot) > self.RETENTION:
+                    self._last_snapshot.pop(next(iter(self._last_snapshot)))
+        return previous
+
+    def _capture_scope(self, target, path, bbox, monitor, full_page):
+        if target == LookTarget.FILE:
+            return target.value, str(Path(path).absolute()) if path else None
+        if target == LookTarget.DESKTOP:
+            return target.value, monitor, tuple(bbox or ())
+        if target == LookTarget.BROWSER:
+            return target.value, full_page
+        return (target.value,)
 
     # ─── Capture: ЧТО снимаем ─────────────────
 
     def _capture(self, *, target: LookTarget, path: str = None,
                  bbox: List[int] = None, monitor: int = 1,
                  device_hint: str = None, target_device_id: str = None,
-                 full_page: bool = False) -> bytes:
-        """Вернуть PNG-байты захваченного изображения."""
+                 full_page: bool = False) -> bytes | _VisionSource:
+        """Вернуть кадр с происхождением, если его подтверждает захват."""
         if target == LookTarget.FILE:
             return self._capture_file(path)
         if target == LookTarget.DESKTOP:
@@ -377,7 +418,7 @@ class SmartLook:
             raise RuntimeError(f"Desktop capture failed: {e}")
 
     def _capture_device(self, *, device_hint: str = None,
-                        target_device_id: str = None) -> bytes:
+                        target_device_id: str = None) -> _VisionSource:
         """Запрос скриншота с удалённого устройства через relay_connect."""
         if self.tm is None:
             raise RuntimeError("ToolsManager не подключён — target=device недоступен")
@@ -393,7 +434,12 @@ class SmartLook:
         shot_path = res.get("screenshot_path", "")
         if not shot_path:
             raise RuntimeError("relay вернул пустой screenshot_path")
-        return Path(shot_path).read_bytes()
+        device_id = res.get("device_id")
+        if not isinstance(device_id, str) or not device_id.strip():
+            raise RuntimeError("relay вернул снимок без устройства")
+        if target_device_id and device_id != target_device_id.strip():
+            raise RuntimeError("relay вернул снимок другого устройства")
+        return _VisionSource.from_path(shot_path, scope=(LookTarget.DEVICE.value, device_id))
 
     def _capture_browser(self, *, full_page: bool = False) -> bytes:
         """Скриншот активной Playwright-страницы через plugin:web_browser."""
@@ -432,16 +478,21 @@ class SmartLook:
 
     def _save(self, data: bytes, *, target: LookTarget, mode: LookMode,
               subdir: str, label: str = None) -> str:
-        """Сохранить байты в data/<subdir>/look_<target>_<mode>_<ts>.<ext>."""
+        """Сохранить файл в data/<subdir>; SAVE публикует готовый PNG по уникальному пути."""
         d = self.data_root / subdir
         d.mkdir(parents=True, exist_ok=True)
         ts = _time.strftime("%Y%m%d_%H%M%S")
+        if mode in (LookMode.COMPARE, LookMode.SAVE):
+            ts += "_" + uuid4().hex
         ext = _MODE_PARAMS[mode]["ext"]
         safe_label = ("_" + label) if label else ""
         fn = f"look_{target.value}_{mode.value}{safe_label}_{ts}.{ext}"
         p = d / fn
         try:
-            p.write_bytes(data)
+            if mode == LookMode.SAVE:
+                atomic_write(d.resolve() / fn, data, roots=(d,))
+            else:
+                p.write_bytes(data)
         except Exception as e:
             log.warn("smart_look", f"Save failed: {e}")
             return ""
@@ -461,159 +512,70 @@ class SmartLook:
 
     # ─── Analyze: LLM-часть ───────────────────
 
-    def _analyze(self, result: LookResult, *, data: bytes, mode: LookMode,
-                 question: str = None, before_path: str = None) -> None:
-        """Заполнить result.description / result.changed / result.bboxes."""
+    def _analyze(self, result: LookResult, *, source: _VisionSource, mode: LookMode,
+                 question: str = None, before_path: str = None,
+                 previous: _Snapshot = None) -> None:
+        """Заполнить описание и координаты в пространстве исходного кадра."""
         if self.vd is None:
             result.extra["vision_error"] = "VisionDescriber не подключён"
             return
 
-        b64 = _b64.b64encode(data).decode()
-
         if mode == LookMode.COMPARE:
-            self._analyze_compare(result, b64_after=b64, before_path=before_path,
-                                  question=question)
+            self._analyze_compare(result, after=source, before_path=before_path,
+                                  previous=previous, question=question)
             return
 
-        # Single-image режимы
-        vision_mode = self._map_vision_mode(mode)
         meta = self.vd.describe(
-            image_base64=b64,
-            mode=vision_mode,
+            _source=source,
+            mode=self._map_vision_mode(mode),
             return_meta=True,
             user_prompt=question,
+            max_dim=_MODE_PARAMS[mode]["max_dim"],
         )
         if isinstance(meta, dict):
             result.description = meta.get("text", "") or ""
             if mode == LookMode.LOCATE:
-                bboxes = meta.get("bboxes") or []
-                # VisionDescriber масштабирует bbox к размеру переданной картинки.
-                # Если smart_look сам сделал downscale (max_dim < orig), bbox
-                # приходят в координатах downscaled, а не native — поднимаем их
-                # обратно в native-пространство устройства/экрана.
-                if (result.orig_width and result.width
-                        and result.width != result.orig_width):
-                    sx = result.orig_width / result.width
-                    sy = result.orig_height / result.height if result.height else sx
-                    bboxes = [
-                        (int(x1 * sx), int(y1 * sy),
-                         int(x2 * sx), int(y2 * sy))
-                        for (x1, y1, x2, y2) in bboxes
-                    ]
-                result.bboxes = bboxes
+                result.bboxes = meta.get("bboxes") or []
         else:
             result.description = str(meta or "")
 
-    def _analyze_compare(self, result: LookResult, *, b64_after: str,
-                         before_path: str = None, question: str = None) -> None:
-        """Multi-image сравнение. Возвращает changed + summary."""
-        if not before_path or not Path(before_path).exists():
-            # Первый вызов — нечего сравнивать, делаем glance
-            result.changed = None
+    def _analyze_compare(self, result: LookResult, *, after: _VisionSource,
+                         before_path: str = None, previous: _Snapshot = None,
+                         question: str = None) -> None:
+        """Передать два источника шлюзу в порядке before, after."""
+        max_dim = _MODE_PARAMS[LookMode.COMPARE]["max_dim"]
+        if not before_path and previous is None:
             result.extra["compare_note"] = "Нет предыдущего снимка — первый вызов"
-            # Всё равно даём краткое описание
-            from vision_describer import VisionMode
             meta = self.vd.describe(
-                image_base64=b64_after,
+                _source=after,
                 mode=VisionMode.BRIEF,
                 return_meta=True,
                 user_prompt=question,
+                max_dim=max_dim,
             )
             if isinstance(meta, dict):
                 result.description = meta.get("text", "")
             return
 
+        # A saved snapshot retains its capture scope. An explicit local FILE
+        # request admits its own files; other origins need a matching snapshot.
+        if ((previous is not None and previous.scope != after.scope)
+                or (previous is None and after.scope[0] != LookTarget.FILE.value)):
+            result.extra["compare_error"] = "Недопустимый источник предыдущего снимка"
+            return
         try:
-            b64_before = _b64.b64encode(Path(before_path).read_bytes()).decode()
-        except Exception as e:
-            result.extra["compare_error"] = f"Не удалось прочитать before: {e}"
-            result.changed = None
+            before = previous.read() if previous else _VisionSource.from_path(before_path)
+        except (OSError, ValueError):
+            result.extra["compare_error"] = "Недоступен предыдущий снимок"
             return
 
-        prompt = question or (
-            "Сравни два изображения. Первое — ДО, второе — ПОСЛЕ. "
-            "Ответь в формате:\n"
-            "CHANGED: yes | no\n"
-            "SUMMARY: <одно предложение что изменилось, или 'без изменений'>"
-        )
-        system = (
-            "Ты — система визуального сравнения. Сравнивай два изображения "
-            "и отвечай строго в заданном формате. Будь лаконичен."
-        )
-
-        text = ""
-        try:
-            text = self.vd.describe_many(
-                images_b64=[b64_before, b64_after],
-                prompt=prompt,
-                system=system,
-            )
-        except AttributeError:
-            # describe_many ещё не добавлен — fallback на прямой вызов провайдера
-            text = self._compare_via_provider(b64_before, b64_after, prompt, system)
-        except Exception as e:
-            log.warn("smart_look", f"compare failed: {e} — fallback на две brief")
-            text = self._compare_fallback(b64_before, b64_after)
-
-        if not text:
-            result.changed = None
-            result.description = ""
-            return
-
-        # Парсим CHANGED: yes/no
-        changed = None
-        summary = text
-        for line in text.splitlines():
-            s = line.strip().lower()
-            if s.startswith("changed:"):
-                val = s.split(":", 1)[1].strip()
-                changed = val.startswith(("y", "д", "1", "true"))
-            elif s.startswith("summary:"):
-                summary = line.split(":", 1)[1].strip()
-        # Если в ответе нет CHANGED — эвристика по ключевым словам
-        if changed is None:
-            t = text.lower()
-            no_change_markers = ("без изменений", "no change", "identical",
-                                 "идентичны", "то же самое")
-            changed = not any(m in t for m in no_change_markers)
-
-        result.changed = changed
-        result.description = summary
-
-    def _compare_via_provider(self, b64a: str, b64b: str, prompt: str,
-                              system: str) -> str:
-        """Прямой вызов provider.generate_sync(images=[a,b]) — fallback
-        если у VisionDescriber нет describe_many()."""
-        if self.vd is None or not getattr(self.vd, "_get_vision_provider", None):
-            return ""
-        info = self.vd._get_vision_provider()
-        if not info:
-            return ""
-        provider, _model, _compat = info
-        try:
-            res = provider.generate_sync(prompt=prompt, system=system,
-                                         images=[b64a, b64b])
-            return (res.get("response", "") if isinstance(res, dict) else str(res)).strip()
-        except Exception as e:
-            log.warn("smart_look", f"provider multi-image failed: {e}")
-            return ""
-
-    def _compare_fallback(self, b64a: str, b64b: str) -> str:
-        """Последняя линия обороны: две последовательные BRIEF + эвристика."""
-        from vision_describer import VisionMode
-        try:
-            da = self.vd.describe(image_base64=b64a, mode=VisionMode.BRIEF) or ""
-            db = self.vd.describe(image_base64=b64b, mode=VisionMode.BRIEF) or ""
-        except Exception:
-            return ""
-        if not da or not db:
-            return ""
-        changed = "yes" if da.strip().lower() != db.strip().lower() else "no"
-        return f"CHANGED: {changed}\nSUMMARY: ДО: {da[:150]} | ПОСЛЕ: {db[:150]}"
+        value = self.vd._compare(before=before, after=after, question=question, max_dim=max_dim)
+        if value:
+            result.changed = value["changed"]
+            result.description = value["summary"]
 
     def _map_vision_mode(self, mode: LookMode):
         """LookMode → VisionMode."""
-        from vision_describer import VisionMode
         return {
             LookMode.GLANCE: VisionMode.BRIEF,
             LookMode.READ:   VisionMode.STANDARD,

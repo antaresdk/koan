@@ -324,77 +324,39 @@ def enumerate_running_pois(process_list_fn: Any) -> list[Dict[str, Any]]:
     return out
 
 
-def _read_chromium_bookmarks(path: str) -> list[Dict[str, str]]:
-    """Parse a Chromium-family Bookmarks JSON file into flat records."""
-    import json
-    try:
-        with open(path, "r", encoding="utf-8") as fh:
-            blob = json.load(fh)
-    except Exception:
-        return []
-
-    records: list[Dict[str, str]] = []
-
-    def _walk(node: Any) -> None:
-        if not isinstance(node, dict):
-            return
-        if node.get("type") == "url":
-            url = str(node.get("url") or "").strip()
-            title = str(node.get("name") or "").strip()
-            if url.startswith(("http://", "https://")):
-                records.append({"url": url, "title": title})
-        for child in (node.get("children") or []):
-            _walk(child)
-
-    roots = (blob.get("roots") or {}) if isinstance(blob, dict) else {}
-    for key in ("bookmark_bar", "other", "synced"):
-        _walk(roots.get(key))
-    return records
-
-
-def enumerate_browser_bookmarks(limit: int = 100) -> list[Dict[str, str]]:
-    """Read Chrome + Edge bookmarks. Returns list of {url, host, title}.
-
-    Empty on non-Windows or when no profile is found. De-duplicated by
-    host+path. Read-only — never touches the browser's profile state.
-    """
-    if sys.platform != "win32":
-        return []
-
-    candidates = [
-        os.path.expandvars(r"%LocalAppData%\Google\Chrome\User Data\Default\Bookmarks"),
-        os.path.expandvars(r"%LocalAppData%\Microsoft\Edge\User Data\Default\Bookmarks"),
-        os.path.expandvars(r"%AppData%\Mozilla\Firefox\Profiles"),  # firefox uses sqlite, skipped here
-    ]
-    raw: list[Dict[str, str]] = []
-    for path in candidates:
-        if path.endswith("Bookmarks") and os.path.isfile(path):
-            raw.extend(_read_chromium_bookmarks(path))
-
-    seen: set[str] = set()
-    out: list[Dict[str, str]] = []
-    for rec in raw:
-        url = rec.get("url", "")
-        title = rec.get("title", "") or url
-        try:
-            from urllib.parse import urlparse
-            parsed = urlparse(url)
-            host = (parsed.netloc or "").lower()
-            key = host + parsed.path
-        except Exception:
-            continue
-        if not host or key in seen:
-            continue
-        seen.add(key)
-        out.append({"url": url, "host": host, "title": title})
-        if len(out) >= limit:
-            break
-    return out
+# ──────────────────────────────────────────────────────────────────────
+#  Надгробие: чтения закладок браузера здесь нет и не заводится заново
+#
+#  Здесь до 2026-09-24 жили `enumerate_browser_bookmarks()` и её разбор
+#  `_read_chromium_bookmarks()`: они читали `Bookmarks` профилей Chrome и
+#  Edge из `%LocalAppData%` и отдавали `{url, host, title}`. Посев закладок
+#  в граф возможностей снят коммитом `1a6ba9b` (T-2559), после чего функция
+#  осталась без единого вызывающего — и вернуть ей работу можно было одной
+#  строкой, не зная, почему её перестали звать. Поэтому снято и само чтение.
+#
+#  Звать закладки нельзя. Закладка — это личный архив просмотра владельца, а
+#  не ресурс, которым Koan управляет: в ней и заголовок страницы, и полная
+#  ссылка (вплоть до `/message/<id>` конкретного письма), и ключ, собранный
+#  из хоста. Всё три поля садятся в `title`, `description` и в ключ записи
+#  графа — ровно то, что §I10 запрещает хранилищу сущностей, а И3
+#  (`ARCH-1858`) — полям `id`/`title`/`summary`. Один такой посев уже стоил
+#  156 записей графа и правки шестнадцати с половиной тысяч строк журналов.
+#
+#  Разделительная черта, по которой отличают ресурс от закладки (рецензия
+#  приватности по T-2558/T-2559, 2026-09-24): у ресурса — корень сайта и
+#  учётная запись; у закладки — заголовок страницы и глубокая ссылка.
+#  Настоящие ресурсы приходят из `digest_sources`, куда их завёл владелец
+#  осознанно, — см. `tools/intent_tools.py:_seed_host_inventory`.
+#
+#  Если чтение закладок понадобится снова — это не правка здесь, а решение
+#  владельца: что именно из закладки попадает в граф и почему это не
+#  наблюдение за ним.
+# ──────────────────────────────────────────────────────────────────────
 
 
 __all__ = [
     "discover_host_app", "extract_app_name", "graph_aliases",
-    "enumerate_running_pois", "enumerate_browser_bookmarks",
+    "enumerate_running_pois",
     "KNOWN_POI_PROCESSES",
 ]
 

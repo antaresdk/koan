@@ -1,20 +1,20 @@
-"""Background autonomy step — invoked from `_do_housekeep`.
+"""Background autonomy step вЂ” invoked from `_do_housekeep`.
 
 Gated by feature flag ``ENABLE_WORLD_AUTONOMY``. When enabled, runs:
 
-1. ``inventory_bootstrap`` — once per process (idempotent regardless,
+1. ``inventory_bootstrap`` вЂ” once per process (idempotent regardless,
    but we skip after first success to avoid scanning sources every cycle).
-2. ``episode_compressor.compress`` over the live ``signal_window`` slice
-   (last 1 hour). Requires ``ENABLE_SIGNAL_WINDOW`` to also be on.
+2. ``episode_compressor.compress`` over the live ``canonical episodes`` slice
+   from completed canonical episodes.
 3. ``consolidate_facts.consolidate`` over accumulated episodes so
     ``world_fact`` becomes populated automatically.
-4. ``housekeep_world_facts`` — decay confidence, prune stale unused.
-5. ``gap_detector.detect_gaps`` — add curiosity candidates.
+4. ``housekeep_world_facts`` вЂ” decay confidence, prune stale unused.
+5. ``gap_detector.detect_gaps`` вЂ” add curiosity candidates.
 
 All errors are isolated; failures of one step never break housekeep.
 
 The wiring intentionally lives outside ``mode_registry`` for the first
-landing — it piggy-backs on the existing ``housekeep`` cadence so we
+landing вЂ” it piggy-backs on the existing ``housekeep`` cadence so we
 don't need a new background scheduler entry, mode dropdown, or
 heartbeat plumbing. A future migration can promote any of the four
 steps into a standalone ModeHandler if cadence needs to differ.
@@ -31,7 +31,7 @@ def _run_inventory_bootstrap(em, log) -> None:
 
         # Minimal source set: read installed_programs + active windows
         # via tools_manager helpers when available. We keep the source
-        # surface tiny on purpose — bootstrap is idempotent and adding
+        # surface tiny on purpose вЂ” bootstrap is idempotent and adding
         # noisy sources risks polluting inventory. Operators wire richer
         # sources via plugin/manager extensions.
         sources: Dict[str, Any] = {}
@@ -50,66 +50,8 @@ def _run_inventory_bootstrap(em, log) -> None:
         log.warn("autonomy", f"inventory_bootstrap failed: {exc}")
 
 
-def _build_llm_summarize(llm_provider):
-    """Return a (session, rule_summary) -> str callable, or None."""
-    if llm_provider is None:
-        return None
-
-    def _summarize(session, rule_summary: str) -> str:
-        # Compact event view: kind + process — keeps prompt under ~500 tokens
-        lines = []
-        for ev in session[:80]:  # hard cap
-            proc = (ev.get("payload") or {}).get("process") or ""
-            lines.append(f"- {ev.get('kind', '?')}{(' ' + proc) if proc else ''}")
-        events_blob = "\n".join(lines)
-        prompt = (
-            "Опиши одной-двумя фразами, чем занимался пользователь в этой сессии. "
-            "Не добавляй вводных фраз. Опирайся на типы событий и процессы.\n\n"
-            f"Эвристическое резюме: {rule_summary}\n\n"
-            f"События:\n{events_blob}\n"
-        )
-        try:
-            return str(llm_provider.complete(prompt, max_tokens=120) or "").strip()
-        except Exception:
-            try:
-                return str(llm_provider.generate(prompt) or "").strip()
-            except Exception:
-                return ""
-
-    return _summarize
 
 
-def _run_episode_compressor(em, signal_window, log, llm_provider=None) -> None:
-    if signal_window is None:
-        return
-    try:
-        from autonomy.episode_compressor import compress
-
-        # Take the last hour of signals.
-        try:
-            now_ts = signal_window.now()  # type: ignore[attr-defined]
-        except Exception:
-            try:
-                events_tail = list(getattr(signal_window, "events", []) or [])
-                now_ts = float(events_tail[-1].ts) if events_tail else 0.0
-            except Exception:
-                import time as _t
-                now_ts = _t.time()
-        events = list(signal_window.range(now_ts - 3600, now_ts))
-        if not events:
-            return
-        result = compress(
-            events, add_entry=em.add_entry,
-            list_entries=getattr(em, "list_entries", None),
-            llm_summarize=_build_llm_summarize(llm_provider),
-        )
-        log.ok(
-            "autonomy",
-            f"episode_compressor: episodes={len(result.episode_ids)} "
-            f"blockers={result.blocker_episodes} skipped={result.skipped_events}",
-        )
-    except Exception as exc:
-        log.warn("autonomy", f"episode_compressor failed: {exc}")
 
 
 def _run_consolidate_facts(em, log) -> None:
@@ -166,6 +108,20 @@ def _run_gap_detector(em, log) -> None:
         )
     except Exception as exc:
         log.warn("autonomy", f"gap_detector failed: {exc}")
+
+
+def _run_device_activity_tick(engine, em, log) -> None:
+    try:
+        from device_activity import tick_host_activity
+        am = getattr(engine, "_activity_monitor", None)
+        is_idle = False
+        if am is not None and hasattr(am, "is_user_idle"):
+            is_idle = bool(am.is_user_idle())
+        result = tick_host_activity(em, is_idle=is_idle)
+        if result.get("state"):
+            log.data("autonomy", "device_activity", f"host={result.get('state')}")
+    except Exception as exc:
+        log.warn("autonomy", f"device_activity failed: {exc}")
 
 
 def _find_runtime_service_config(em) -> dict | None:
@@ -320,60 +276,21 @@ def _push_curiosity_feed(engine, *, title: str, body: str, data: Mapping[str, An
         pass
 
 
-def _mirror_curiosity_outcome_to_signal_window(
-    engine,
-    *,
-    outcome: Any,
-    candidate_data: Mapping[str, Any],
-    probe_source: str,
-) -> None:
-    """Mirror each curiosity probe outcome into the live ``signal_window``.
 
-    This closes the phase-8 end-to-end read-only execution path: probe
-    outcomes flow back into the canonical autonomy signal stream as
-    ``external_signal`` events with ``source=curiosity``, where they can
-    be picked up by ``episode_compressor`` and ``consolidate_facts`` like
-    any other phase-2 raw event.
-    """
-    sw = getattr(engine, "signal_window", None) or getattr(engine, "_signal_window", None)
-    if sw is None:
+
+def _record_curiosity_outcome(engine, *, outcome, candidate_data, probe_source):
+    """Record a completed own probe without copying probe content."""
+    import time, uuid
+    from domain_services import ActionReceipt, DeliveryMeta
+    services = getattr(engine, "domain_services", None)
+    if services is None:
         return
-    write = getattr(sw, "write", None)
-    if not callable(write):
-        return
-    now = getattr(sw, "now", None)
-    try:
-        ts = float(now()) if callable(now) else 0.0
-    except Exception:
-        ts = 0.0
-    if ts <= 0.0:
-        try:
-            ts = datetime.now(timezone.utc).timestamp()
-        except Exception:
-            ts = 0.0
-    notes = str(getattr(outcome, "notes", "") or "")[:240]
-    payload = {
-        "kind": "curiosity_probe",
-        "source": "curiosity",
-        "subject": str(candidate_data.get("subject") or ""),
-        "gap_kind": str(candidate_data.get("gap_kind") or ""),
-        "outcome": str(getattr(outcome, "outcome", "") or ""),
-        "candidate_id": int(getattr(outcome, "candidate_id", 0) or 0),
-        "probe_source": str(probe_source or ""),
-        "notes": notes,
-    }
-    try:
-        write(
-            "external_signal",
-            ts,
-            "host",
-            payload,
-            {"source": "curiosity", "probe_source": str(probe_source or "")},
-        )
-    except Exception:
-        # Signal_window is best-effort — never break curiosity loop on
-        # write/policy errors.
-        pass
+    action_id = f"probe_{uuid.uuid4().hex}"
+    now = time.time()
+    value = getattr(outcome, "outcome", "")
+    status = "blocked" if value == "blocked" else "succeeded" if value in ("info_gained", "no_change") else "failed"
+    services.record_action(ActionReceipt(DeliveryMeta(f"{action_id}:{status}", "self", now, now),
+        action_id, "curiosity_probe", status=status))
 
 
 def _parse_curiosity_subject(candidate: Mapping[str, Any]) -> dict[str, str]:
@@ -675,21 +592,6 @@ def _build_default_curiosity_probe_fn(engine, em):
         subject_access_point = _resource_subject_access_point(subject)
         subject_access_point_lower = subject_access_point.lower()
 
-        matching_nodes = []
-        for node in _graph_items("resource_nodes"):
-            data = node.get("data") or {}
-            node_id = str(data.get("node_id") or data.get("target_ref") or "").strip()
-            if node_id == subject:
-                matching_nodes.append(node)
-
-        matching_edges = []
-        for edge in _graph_items("resource_edges"):
-            data = edge.get("data") or {}
-            source_node_id = str(data.get("source_node_id") or "").strip()
-            target_node_id = str(data.get("target_node_id") or data.get("target_ref") or "").strip()
-            if source_node_id == subject or target_node_id == subject:
-                matching_edges.append(edge)
-
         observation_count = 0
         access_points: list[str] = []
         capabilities: list[str] = []
@@ -712,7 +614,7 @@ def _build_default_curiosity_probe_fn(engine, em):
             if text:
                 capabilities.append(text)
 
-        if not matching_nodes and not matching_edges and observation_count <= 0:
+        if observation_count <= 0:
             return None
 
         try:
@@ -756,82 +658,10 @@ def _build_default_curiosity_probe_fn(engine, em):
             candidate_id=candidate_id,
             outcome="info_gained",
             notes=(
-                f"resource_subject={subject}; graph_nodes={len(matching_nodes)}; "
-                f"graph_edges={len(matching_edges)}; observations={observation_count}; "
+                f"resource_subject={subject}; observations={observation_count}; "
                 f"access_points={access_point_summary}; capabilities={capability_summary}; "
                 f"aggregate_access_points={aggregate_access_points}; blockers={blocker_summary}; "
                 f"unstable_access_point={unstable_access_point}; unstable_reasons={unstable_reasons}"
-            )[:500],
-        )
-
-    def _graph_items(type_id: str) -> list[dict[str, Any]]:
-        try:
-            return [
-                dict(item)
-                for item in (em.list_entries(type_id, fields=["*"]) or {}).get("items", [])
-                if isinstance(item, Mapping)
-            ]
-        except Exception:
-            return []
-
-    def _graph_probe(candidate_id: int, subject: str) -> ProbeOutcome | None:
-        if not subject.startswith(("surface:", "runtime_path:")):
-            return None
-
-        matching_nodes = []
-        for node in _graph_items("resource_nodes"):
-            data = node.get("data") or {}
-            node_id = str(data.get("node_id") or data.get("target_ref") or "").strip()
-            if node_id == subject:
-                matching_nodes.append(node)
-
-        matching_edges = []
-        for edge in _graph_items("resource_edges"):
-            data = edge.get("data") or {}
-            target_node_id = str(data.get("target_node_id") or data.get("target_ref") or "").strip()
-            source_node_id = str(data.get("source_node_id") or "").strip()
-            if target_node_id == subject or source_node_id == subject:
-                matching_edges.append(edge)
-
-        if not matching_nodes and not matching_edges:
-            return None
-
-        source_refs: list[str] = []
-        edge_kinds: list[str] = []
-        node_kind = subject.split(":", 1)[0]
-        for node in matching_nodes:
-            data = node.get("data") or {}
-            node_kind = str(data.get("node_kind") or node_kind or "").strip() or node_kind
-            source_node_ids = data.get("source_node_ids") or []
-            if isinstance(source_node_ids, (list, tuple)):
-                for item in source_node_ids:
-                    text = str(item or "").strip()
-                    if text:
-                        source_refs.append(text)
-            node_edge_kinds = data.get("edge_kinds") or []
-            if isinstance(node_edge_kinds, (list, tuple)):
-                for item in node_edge_kinds:
-                    text = str(item or "").strip()
-                    if text:
-                        edge_kinds.append(text)
-
-        for edge in matching_edges:
-            data = edge.get("data") or {}
-            text = str(data.get("source_node_id") or "").strip()
-            if text:
-                source_refs.append(text)
-            text = str(data.get("edge_kind") or "").strip()
-            if text:
-                edge_kinds.append(text)
-
-        source_summary = ",".join(sorted({item for item in source_refs if item})[:4]) or "none"
-        edge_summary = ",".join(sorted({item for item in edge_kinds if item})[:4]) or "none"
-        return ProbeOutcome(
-            candidate_id=candidate_id,
-            outcome="info_gained",
-            notes=(
-                f"graph_subject={subject}; kind={node_kind}; nodes={len(matching_nodes)}; "
-                f"edges={len(matching_edges)}; sources={source_summary}; edge_kinds={edge_summary}"
             )[:500],
         )
 
@@ -970,11 +800,10 @@ def _build_default_curiosity_probe_fn(engine, em):
         predicate_hint = parsed.get("predicate_hint") or ""
         subject = parsed.get("raw") or ""
 
-        graph_outcome = _graph_probe(candidate_id, subject)
+        # Nodes and edges of the old resource graph are not read (ГР-13).
         observation_outcome = _observation_probe(candidate_id, subject)
-        merged_subject_outcome = _merge_probe_outcomes(graph_outcome, observation_outcome)
-        if merged_subject_outcome is not None:
-            return merged_subject_outcome
+        if observation_outcome is not None:
+            return observation_outcome
 
         if subject.startswith("resource:"):
             rc = getattr(engine, "_resource_connector", None) or getattr(engine, "resource_connector", None)
@@ -1083,7 +912,7 @@ def _build_default_curiosity_probe_fn(engine, em):
         # topic/url that local world-model evidence cannot confirm, give a
         # DI-supplied read-only safe reader (e.g. web_fetch / web_search
         # bridge) one chance to contribute evidence. The reader is purely
-        # additive — it can promote no_change → info_gained and append its
+        # additive вЂ” it can promote no_change в†’ info_gained and append its
         # notes, but never erases local notes.
         safe_reader = (
             getattr(engine, "_autonomy_safe_reader_fn", None)
@@ -1224,7 +1053,7 @@ def _run_curiosity(engine, em, log) -> None:
                     "notes": outcome.notes,
                 },
             )
-            _mirror_curiosity_outcome_to_signal_window(
+            _record_curiosity_outcome(
                 engine,
                 outcome=outcome,
                 candidate_data=candidate_data,
@@ -1283,7 +1112,7 @@ def run_autonomy_step(engine) -> None:
     if flags is None:
         return
     try:
-        from feature_flags import ENABLE_WORLD_AUTONOMY, ENABLE_SIGNAL_WINDOW
+        from feature_flags import ENABLE_WORLD_AUTONOMY
     except Exception:
         return
     if not flags.get(ENABLE_WORLD_AUTONOMY, False):
@@ -1295,23 +1124,15 @@ def run_autonomy_step(engine) -> None:
         _run_inventory_bootstrap(em, log)
         engine._autonomy_inventory_bootstrapped = True  # type: ignore[attr-defined]
 
-    if flags.get(ENABLE_SIGNAL_WINDOW, False):
-        sw = getattr(engine, "signal_window", None) or getattr(engine, "_signal_window", None)
-        llm = getattr(engine, "_llm_provider", None) or getattr(engine, "llm_provider", None)
-        _run_episode_compressor(em, sw, log, llm_provider=llm)
-
-        # Phase 9 wiring: host-perception poll (file_watch и т.д.).
-        # Внутри сам проверяет per-модальность feature-флаги, и no-op
-        # без _config/perception_file_watch.json — безопасно дёргать
-        # каждый autonomy-тик.
-        try:
-            from autonomy.perception_runtime import tick as perception_tick
-            perception_tick(engine, log)
-        except Exception as exc:
-            log.warn("autonomy", f"perception_runtime failed: {exc}")
+    try:
+        from autonomy.perception_runtime import tick as perception_tick
+        perception_tick(engine, log)
+    except Exception as exc:
+        log.warn("autonomy", f"perception_runtime failed: {exc}")
 
     _run_consolidate_facts(em, log)
     _run_housekeep_world_facts(em, log)
     _run_gap_detector(em, log)
+    _run_device_activity_tick(engine, em, log)
     _run_curiosity(engine, em, log)
     _run_curiosity_calibrator(em, log)

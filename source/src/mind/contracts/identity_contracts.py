@@ -1,3 +1,7 @@
+"""Неизменяемые контракты данных для идентификации участников и атрибуции действий.
+Модуль обеспечивает безопасную сериализацию и валидацию PII-данных через `to_dict` и `from_dict`.
+Главные точки входа: `IdentifierSighting`, `ParticipantEvidence`, `SurfaceEvent`, `PersonAttribution`.
+"""
 from __future__ import annotations
 
 import time

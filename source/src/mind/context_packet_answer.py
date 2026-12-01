@@ -32,6 +32,8 @@ def render_context_packet_answer(packet: Mapping[str, Any] | ContextPacket) -> s
         return _render_answer_with_evidence(packet)
     if capability == "send_message":
         return _render_send_message(packet)
+    if capability == "user_location":
+        return _render_user_location(packet)
     return "В доступном context packet нет поддерживаемого ответа."
 
 
@@ -52,6 +54,8 @@ def _capability(packet: Mapping[str, Any]) -> str:
         return "answer_with_evidence"
     if ".send_message." in schema or schema.endswith(".send_message.v1"):
         return "send_message"
+    if ".user_location." in schema or schema.endswith(".user_location.v1"):
+        return "user_location"
     return ""
 
 
@@ -466,6 +470,48 @@ def build_answer_with_evidence_packet(
     )
 
 
+def build_user_location_packet(
+    *,
+    target: TargetRef,
+    location: Mapping[str, Any],
+    intent_summary: str = "",
+) -> ContextPacket:
+    payload = dict(location or {})
+    return ContextPacket(
+        schema_version="context_packet.user_location.v1",
+        capability_id="user_location",
+        target=target,
+        intent_summary=intent_summary,
+        data={"user_location": payload},
+        uncertainty={"level": "low", "reason": ""},
+        open_questions=(),
+    )
+
+
+def _render_user_location(packet: Mapping[str, Any]) -> str:
+    cap_data = _capability_data(packet, "user_location")
+    summary = _text(cap_data.get("summary"))
+    if summary:
+        return summary
+    devices = cap_data.get("devices") or []
+    if not isinstance(devices, Sequence) or not devices:
+        return "В resource graph нет активных устройств."
+    primary = devices[0] if isinstance(devices[0], Mapping) else {}
+    active = primary.get("active_surface") if isinstance(primary, Mapping) else {}
+    active = active if isinstance(active, Mapping) else {}
+    device_label = _text(primary.get("device_label") or primary.get("device_node_id") or "device")
+    package = _text(active.get("package") or active.get("surface_kind") or "unknown")
+    activity = cap_data.get("activity") if isinstance(cap_data.get("activity"), Mapping) else {}
+    parts = [f"Сейчас на {device_label}: {package}."]
+    kind = _text(activity.get("activity_kind"))
+    if kind:
+        parts.append(f"Активность: {kind}.")
+    vision = _text(active.get("vision_summary"))
+    if vision:
+        parts.append(f"Экран: {vision}.")
+    return " ".join(parts)
+
+
 __all__ = [
     "build_add_email_channel_packet",
     "build_answer_with_evidence_packet",
@@ -473,5 +519,6 @@ __all__ = [
     "build_person_status_packet",
     "build_read_channel_packet",
     "build_send_message_packet",
+    "build_user_location_packet",
     "render_context_packet_answer",
 ]

@@ -16,9 +16,68 @@ import time
 from pathlib import Path
 from difflib import get_close_matches
 
-from api.consciousness import KoanConsciousness
-from logger import log, _safe_print
-from subprocess_utf8 import patch_subprocess_text_encoding
+
+def _parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Koan CLI - интерфейс командной строки для сознания Koan",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+Примеры:
+  python cli.py                    # Интерактивный режим
+  python cli.py status             # Проверить статус
+  python cli.py gui                # Веб-интерфейс на порту 3000
+  python cli.py gui --port 8080   # Веб-интерфейс на порту 8080
+  python cli.py compile main.koan  # Скомпилировать файл
+  python cli.py think "Что такое рекурсия?"
+        """
+    )
+
+    parser.add_argument("command", nargs="?",
+                        help="Команда (app, gui, popup, compile, analyze, think, status, diag, reset-flags, seed-mvp)")
+    parser.add_argument("args", nargs="*", help="Аргументы команды")
+    parser.add_argument("-v", "--version", action="version", version="Koan CLI v0.1")
+    parser.add_argument("--port", type=int, default=3000, help="Порт для GUI (default: 3000)")
+    parser.add_argument("--no-browser", action="store_true", help="Не открывать браузер (GUI)")
+    parser.add_argument("--allow-lan", action="store_true",
+                        help="GUI: слушать 0.0.0.0 с токеном сессии "
+                             "(по умолчанию только 127.0.0.1; то же — KOAN_GUI_ALLOW_LAN=1)")
+    parser.add_argument("--data-root", default="", help="Data root for diag")
+    parser.add_argument("--output", default="", help="Output zip path for diag")
+    parser.add_argument("--json", action="store_true", help="Print diag result as JSON")
+
+    return parser.parse_args()
+
+
+def _admit_cli_startup(parsed: argparse.Namespace) -> None:
+    # These commands do not instantiate KoanConsciousness.
+    if parsed.command not in {"diag", "reset-flags", "seed-mvp", "meeting_transcribe", "popup"}:
+        from single_instance import require_single_instance
+
+        require_single_instance()
+
+
+if __name__ == "__main__":
+    _launch_args = _parse_args()
+    _admit_cli_startup(_launch_args)
+
+
+if getattr(sys, "frozen", False):
+    # Общие пакеты ядра (recording_format) в exe не входят: они лежат файлами в
+    # build/source/src, откуда их берут и ядро, и тело (ARCH-3437 С3, Q-163 а).
+    import instruments_path
+    instruments_path.ensure_shared_source_on_path()
+    # Активная сборка каждого базового проекта проверяется по манифесту; сломанная возвращается к
+    # базовой копии из build/instruments/base, причина — в журнал (ARCH-3437 С15, Q-167 а).
+    try:
+        import project_activation
+        project_activation.ensure_active()
+    except Exception:
+        pass
+
+# Import the runtime only after the startup guard and frozen path setup.
+from api.consciousness import KoanConsciousness  # noqa: E402
+from logger import log, _safe_print  # noqa: E402
+from subprocess_utf8 import patch_subprocess_text_encoding  # noqa: E402
 
 
 def _enable_ansi_colors():
@@ -230,7 +289,7 @@ class KoanCLI:
         "grep":     "Поиск: grep <паттерн> [путь]",
         "run":      "Запустить команду: run <команда>",
         "reflect":  "Размышления: reflect [on|off|list|stats|get <id>|del <id>]",
-        "gui":      "Веб-интерфейс: gui [--port 3000] [--no-browser]",
+        "gui":      "Веб-интерфейс: gui [--port 3000] [--no-browser] [--allow-lan]",
         "app":      "Десктоп-приложение: app [--port 3000]",
         "popup":    "Всплывающее окно поверх всех: popup [--port 3000]",
         "diag":     "Diagnostics bundle: diag [--data-root path] [--output zip]",
@@ -374,6 +433,7 @@ class KoanCLI:
         """Запуск веб-интерфейса GUI."""
         port = 3000
         no_browser = False
+        allow_lan = False  # LAN-доступ выключен по умолчанию (ARCH-1533); env KOAN_GUI_ALLOW_LAN=1 читает start_gui
         i = 0
         while i < len(args):
             if args[i] == "--port" and i + 1 < len(args):
@@ -385,6 +445,9 @@ class KoanCLI:
             elif args[i] == "--no-browser":
                 no_browser = True
                 i += 1
+            elif args[i] == "--allow-lan":
+                allow_lan = True
+                i += 1
             else:
                 i += 1
 
@@ -393,7 +456,8 @@ class KoanCLI:
             self.mind.tools.reflections.stop()
 
         from gui_server import start_gui
-        start_gui(port=port, no_browser=no_browser, workspace=self.mind.tools.workspace if self.mind else None)  # type: ignore[arg-type]
+        start_gui(port=port, no_browser=no_browser, workspace=self.mind.tools.workspace if self.mind else None,  # type: ignore[arg-type]
+                  allow_lan=allow_lan)
 
     def cmd_app(self, args: list):
         """Запуск десктоп-приложения (нативное окно без браузера)."""
@@ -1187,32 +1251,14 @@ class KoanCLI:
             print(f"[!] Неизвестная команда: {command}")
 
 
-def main():
-    parser = argparse.ArgumentParser(
-        description="Koan CLI - интерфейс командной строки для сознания Koan",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""
-Примеры:
-  python cli.py                    # Интерактивный режим
-  python cli.py status             # Проверить статус
-  python cli.py gui                # Веб-интерфейс на порту 3000
-  python cli.py gui --port 8080   # Веб-интерфейс на порту 8080
-  python cli.py compile main.koan  # Скомпилировать файл
-  python cli.py think "Что такое рекурсия?"
-        """
-    )
+def main(parsed=None):
+    if parsed is None:
+        parsed = _parse_args()
+    _admit_cli_startup(parsed)
+    return _dispatch_cli(parsed)
 
-    parser.add_argument("command", nargs="?", help="Команда (gui, compile, analyze, think, status, diag, reset-flags, seed-mvp)")
-    parser.add_argument("args", nargs="*", help="Аргументы команды")
-    parser.add_argument("-v", "--version", action="version", version="Koan CLI v0.1")
-    parser.add_argument("--port", type=int, default=3000, help="Порт для GUI (default: 3000)")
-    parser.add_argument("--no-browser", action="store_true", help="Не открывать браузер (GUI)")
-    parser.add_argument("--data-root", default="", help="Data root for diag")
-    parser.add_argument("--output", default="", help="Output zip path for diag")
-    parser.add_argument("--json", action="store_true", help="Print diag result as JSON")
 
-    parsed = parser.parse_args()
-
+def _dispatch_cli(parsed):
     if parsed.command == "diag":
         sys.exit(run_diag_command(
             parsed.args,
@@ -1258,8 +1304,9 @@ def main():
             _root = Path.cwd() / "data"
         if parsed.args:
             _root = Path(parsed.args[0])
-        _root.mkdir(parents=True, exist_ok=True)
-        em = EntityManager(str(_root))
+        from core_store_owner import acquire_for_entities_dir
+        _owner = acquire_for_entities_dir(_root)
+        em = EntityManager(_owner.entities_dir)
         types_state = ensure_mvp_types(em)
         seed = bootstrap_minimal(em)
         print(f"MVP entity types ({len(MVP_REQUIRED_TYPES)} required) at {_root}:")
@@ -1299,7 +1346,8 @@ def main():
     if parsed.command:
         if parsed.command == "gui":
             # GUI: передаём аргументы напрямую
-            cli.cmd_gui(["--port", str(parsed.port)] + (["--no-browser"] if parsed.no_browser else []))
+            cli.cmd_gui(["--port", str(parsed.port)] + (["--no-browser"] if parsed.no_browser else [])
+                        + (["--allow-lan"] if parsed.allow_lan else []))
         elif parsed.command == "app":
             # Desktop app: нативное окно
             cli.cmd_app(["--port", str(parsed.port)])
@@ -1318,4 +1366,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    _dispatch_cli(_launch_args)

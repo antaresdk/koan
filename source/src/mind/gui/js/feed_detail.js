@@ -47,7 +47,7 @@ function _openContextPanel(ctx) {
   const ctxTitle = ctx.title || ctx.ref || ctxType;
   const panelCfg = _feedDisplayUiSection('context_panel');
   const closeLabel = panelCfg.close_label || 'Назад';
-  const closeBtn = `<button class="cdp-close" onclick="document.getElementById('context-detail-panel').remove()" title="${esc(closeLabel)}"><span style="font-size:16px;line-height:1">←</span> ${esc(closeLabel)}</button>`;
+  const closeBtn = `<button class="cdp-close" onclick="document.getElementById('context-detail-panel').remove()" title="${esc(closeLabel)}"><span class="cdp-back-icon">←</span> ${esc(closeLabel)}</button>`;
 
   if (ctxType === 'screenshot') {
     const path = ctx.ref || '';
@@ -130,23 +130,23 @@ function _buildEntityDataSection(item) {
     if (val.length > 200) {
       const subUid = uid + '_' + k;
       const collapseCfg = _feedDisplayUiSection('collapse');
-      return `<div class="ctx-row" style="flex-direction:column;gap:2px">
-        <span style="font-weight:500;color:var(--text-dim)">${esc(k)}</span>
-        <div class="feed-body-collapsible collapsed" id="${subUid}_wrap" style="font-size:12px;font-family:Consolas,monospace;color:var(--text-dim);white-space:pre-wrap;word-break:break-word">
+      return `<div class="ctx-row ctx-row-long">
+        <span class="ctx-key">${esc(k)}</span>
+        <div class="feed-body-collapsible collapsed ctx-long-value" id="${subUid}_wrap">
           ${esc(val)}
         </div>
-        <button class="feed-collapse-toggle" onclick="event.stopPropagation();toggleCollapse('${subUid}')" style="font-size:11px">
+        <button class="feed-collapse-toggle ctx-data-toggle" onclick="event.stopPropagation();toggleCollapse('${subUid}')">
           <span class="chevron">▼</span> ${esc(collapseCfg.expand_label || 'Показать полностью')} (${_formatLen(val.length)})
         </button>
       </div>`;
     }
-    return `<div class="ctx-row"><span style="font-weight:500;color:var(--text-dim)">${esc(k)}</span><span class="ctx-val">${esc(val)}</span></div>`;
+    return `<div class="ctx-row"><span class="ctx-key">${esc(k)}</span><span class="ctx-val">${esc(val)}</span></div>`;
   }).join('');
 
-  return `<div class="feed-context-detail" id="${uid}_wrap" style="display:none;margin-top:6px">
+  return `<div class="feed-context-detail" id="${uid}_wrap">
     ${rows}
   </div>
-  <button class="feed-collapse-toggle" onclick="event.stopPropagation();_toggleEntityData('${uid}')" style="font-size:11px;color:var(--text-faint)">
+  <button class="feed-collapse-toggle ctx-data-toggle ctx-data-toggle-fields" onclick="event.stopPropagation();_toggleEntityData('${uid}')">
     <span class="chevron">▼</span> ${esc((_feedDisplayUiSection('collapse').fields_label || 'Данные'))} (${extraKeys.length} ${esc((_feedDisplayUiSection('collapse').fields_suffix || 'полей'))})
   </button>`;
 }
@@ -155,9 +155,8 @@ function _toggleEntityData(uid) {
   const wrap = document.getElementById(uid + '_wrap');
   const btn = wrap?.nextElementSibling;
   if (!wrap) return;
-  const hidden = wrap.style.display === 'none';
-  wrap.style.display = hidden ? 'block' : 'none';
-  if (btn) btn.classList.toggle('expanded', hidden);
+  const expanded = wrap.classList.toggle('visible');
+  if (btn) btn.classList.toggle('expanded', expanded);
 }
 
 function _refMeta(type) {
@@ -229,10 +228,10 @@ function _buildChainChip(chain) {
   }
   if (chain.type === 'feed') {
     const chainFeedItem = feed.items.find(f => _feedIdEquals(f.id, chain.id));
-    return `<span class="origin-chip" onclick="jumpToFeedEntry(${_feedJsIdArg(chain.id)})" style="cursor:pointer" title="${safeTitle}">${FEED_ICONS[chainFeedItem?.type] || icon} ${safeTitle}</span>`;
+    return `<span class="origin-chip origin-chip-link" onclick="jumpToFeedEntry(${_feedJsIdArg(chain.id)})" title="${safeTitle}">${FEED_ICONS[chainFeedItem?.type] || icon} ${safeTitle}</span>`;
   }
-  return `<span class="origin-chip" data-ref-type="${esc(chain.type)}" data-ref-id="${esc(String(chain.id))}" `
-       + `onclick="jumpToOrigin('${esc(chain.type)}','${esc(String(chain.id))}')" style="cursor:pointer" title="${safeTitle}">`
+  return `<span class="origin-chip origin-chip-link" data-ref-type="${esc(chain.type)}" data-ref-id="${esc(String(chain.id))}" `
+       + `onclick="jumpToOrigin('${esc(chain.type)}','${esc(String(chain.id))}')" title="${safeTitle}">`
        + `${icon} ${safeTitle}</span>`;
 }
 
@@ -338,9 +337,9 @@ function updateSelectionBar() {
   const bar = document.getElementById('feedSelectionBar');
   const cnt = document.getElementById('feedSelCount');
   if (feed.selectedIds.size > 0) {
-    bar.style.display = 'flex';
+    bar.hidden = false;
     cnt.textContent = feed.selectedIds.size;
   } else {
-    bar.style.display = 'none';
+    bar.hidden = true;
   }
 }

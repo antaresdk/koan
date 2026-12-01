@@ -9,6 +9,28 @@ from tools import person_read_model
 from world_fact_policy import apply_identity_world_fact_migration, preview_identity_world_fact_migration
 
 
+def _person_last_contact_map(em) -> dict[str, str]:
+    if em is None or not hasattr(em, "list_entries"):
+        return {}
+    episodes = {}
+    for item in (em.list_entries("episode", fields=["*"]) or {}).get("items", []):
+        if not isinstance(item, dict):
+            continue
+        data = dict(item.get("data") or {})
+        episodes[str(item.get("id") or "")] = str(data.get("ts_end") or "")
+    last_contact = {}
+    for item in (em.list_entries("person_episode_link", fields=["*"]) or {}).get("items", []):
+        if not isinstance(item, dict):
+            continue
+        data = dict(item.get("data") or {})
+        person_id = str(data.get("person_id") or "").strip()
+        episode_id = str(data.get("episode_id") or "").strip()
+        ts_end = episodes.get(episode_id, "")
+        if person_id and ts_end and ts_end > str(last_contact.get(person_id) or ""):
+            last_contact[person_id] = ts_end
+    return last_contact
+
+
 class EntityHandlersMixin:
     """Handlers for /api/entities/* — CRUD + builtin type bridges."""
 
@@ -261,28 +283,6 @@ class EntityHandlersMixin:
             self._json({"types": types_list})
         except Exception as e:
             self._json({"error": str(e)}, 500)
-
-
-def _person_last_contact_map(em) -> dict[str, str]:
-    if em is None or not hasattr(em, "list_entries"):
-        return {}
-    episodes = {}
-    for item in (em.list_entries("episode", fields=["*"]) or {}).get("items", []):
-        if not isinstance(item, dict):
-            continue
-        data = dict(item.get("data") or {})
-        episodes[str(item.get("id") or "")] = str(data.get("ts_end") or "")
-    last_contact = {}
-    for item in (em.list_entries("person_episode_link", fields=["*"]) or {}).get("items", []):
-        if not isinstance(item, dict):
-            continue
-        data = dict(item.get("data") or {})
-        person_id = str(data.get("person_id") or "").strip()
-        episode_id = str(data.get("episode_id") or "").strip()
-        ts_end = episodes.get(episode_id, "")
-        if person_id and ts_end and ts_end > str(last_contact.get(person_id) or ""):
-            last_contact[person_id] = ts_end
-    return last_contact
 
     def _route_entity_get(self, path: str, qs: dict):
         """GET /api/entities/<type> — список записей, /api/entities/<type>/<id> — одна запись."""
@@ -704,8 +704,18 @@ def _person_last_contact_map(em) -> dict[str, str]:
                 entry_id = body.get("id")
                 if not entry_id:
                     return self._json({"error": "No entry id"}, 400)
-                ok = em.remove_entry(type_id, int(entry_id))
-                self._json({"ok": ok})
+                # Кнопка «Удалить» в окне — слово человека: запись с файлами уходит вместе с ними
+                # (ARCH-3437 С11, «Q-170 в»).
+                result = em.remove_entry(type_id, int(entry_id), confirmed_by_human=True)
+                ok = bool(isinstance(result, dict) and result.get("success"))
+                self._json({**(result if isinstance(result, dict) else {}), "ok": ok}, 200 if ok else 409)
+            elif action == "keep":
+                entry_id = body.get("id")
+                if not entry_id:
+                    return self._json({"error": "No entry id"}, 400)
+                result = em.keep_entry(type_id, int(entry_id))
+                ok = bool(result.get("success"))
+                self._json({**result, "ok": ok}, 200 if ok else 409)
             else:
                 self.send_error(404)
         except Exception as e:

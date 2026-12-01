@@ -4,7 +4,7 @@
 
 .input-area {
   padding: 8px 16px 10px;
-  border-top: 1px solid var(--border);
+  border-top: 1px solid var(--line-1);
   background: var(--bg-secondary);
   flex-shrink: 0;
 }
@@ -14,14 +14,14 @@
   align-items: flex-end;
   gap: 6px;
   background: var(--surface);
-  border: 1px solid var(--border-light);
-  border-radius: var(--radius);
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-10);
   padding: 4px 6px;
   transition: border-color var(--speed);
 }
 .input-wrap:focus-within {
   border-color: var(--border-focus);
-  box-shadow: 0 0 0 2px var(--accent-soft);
+  box-shadow: 0 0 0 2px var(--indigo-10);
 }
 
 #input {
@@ -32,20 +32,21 @@
   padding: 6px 4px;
   max-height: 150px;
   line-height: 1.5;
-  font-size: 13px;
+  font-size: var(--fs-body);
 }
 #input:focus { box-shadow: none; border-color: transparent; }
+#input::placeholder { color: var(--text-dim); opacity: 1; }
 
 .send-btn {
   width: 34px;
   height: 34px;
-  border-radius: var(--radius-sm);
+  border-radius: var(--r-6);
   background: var(--accent);
-  color: #fff;
+  color: var(--on-primary);
   display: flex;
   align-items: center;
   justify-content: center;
-  transition: all var(--speed);
+  transition: background-color var(--speed), color var(--speed), border-color var(--speed), box-shadow var(--speed), opacity var(--speed);
   flex-shrink: 0;
 }
 .send-btn:hover { background: var(--accent-hover); }
@@ -53,18 +54,20 @@
 .send-btn svg { pointer-events: none; }
 
 .paste-ctx-btn {
-  font-size: 11px;
+  font-size: var(--fs-mono);
   color: var(--text-dim);
   padding: 6px 8px;
   white-space: nowrap;
-  border-radius: var(--radius-xs);
-  transition: all var(--speed);
+  border-radius: var(--r-4);
+  transition: background-color var(--speed), color var(--speed), border-color var(--speed), box-shadow var(--speed), opacity var(--speed);
 }
-.paste-ctx-btn:hover { color: var(--accent); background: var(--accent-soft); }
+.paste-ctx-btn:hover { color: var(--ink-indigo); background: var(--indigo-10); }
+/* The chat sees the feed: chat_mode.js */
+.paste-ctx-btn.chat-mode-btn.active { color: var(--ink-indigo); }
 
 .input-hint {
-  font-size: 10px;
-  color: var(--text-faint);
+  font-size: var(--fs-mono);
+  color: var(--text-dim);
   text-align: center;
   padding-top: 4px;
 }
@@ -83,10 +86,10 @@
   align-items: center;
   gap: 4px;
   padding: 3px 8px;
-  border-radius: 12px;
-  background: var(--accent-soft);
-  border: 1px solid var(--border-accent);
-  font-size: 11px;
+  border-radius: var(--r-6);
+  background: var(--indigo-10);
+  border: 1px solid var(--indigo-28);
+  font-size: var(--fs-mono);
   color: var(--accent);
   max-width: 200px;
   overflow: hidden;
@@ -97,30 +100,30 @@
   text-overflow: ellipsis;
 }
 .ctx-chip-del {
-  font-size: 12px;
+  font-size: var(--fs-small);
   width: 16px;
   height: 16px;
   display: flex;
   align-items: center;
   justify-content: center;
-  border-radius: 50%;
+  border-radius: var(--radius-circle);
   flex-shrink: 0;
-  transition: all var(--speed);
+  transition: background-color var(--speed), color var(--speed), border-color var(--speed), box-shadow var(--speed), opacity var(--speed);
 }
-.ctx-chip-del:hover { background: var(--red-soft); color: var(--red); }
+.ctx-chip-del:hover { background: var(--red-10); color: var(--red); }
 
 /* ── Paste popover ── */
 .paste-popover {
   display: none;
   padding: 10px;
   background: var(--surface);
-  border: 1px solid var(--border-light);
-  border-radius: var(--radius);
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-10);
   margin-bottom: 6px;
 }
 .paste-popover.visible { display: block; }
 .paste-popover-hint {
-  font-size: 12px;
+  font-size: var(--fs-small);
   color: var(--text-dim);
   margin-bottom: 6px;
 }
@@ -136,20 +139,25 @@
   margin-top: 6px;
 }
 .paste-popover-actions button {
-  font-size: 12px;
+  font-size: var(--fs-small);
   padding: 4px 12px;
-  border-radius: var(--radius-sm);
+  border-radius: var(--r-6);
   background: var(--surface-bright);
   color: var(--text-dim);
-  transition: all var(--speed);
+  transition: background-color var(--speed), color var(--speed), border-color var(--speed), box-shadow var(--speed), opacity var(--speed);
 }
 .paste-popover-actions button:hover { background: var(--surface-active); color: var(--text); }
-.paste-confirm { background: var(--accent) !important; color: #fff !important; }
+.paste-confirm { background: var(--accent) !important; color: var(--on-primary) !important; }
 .paste-confirm:hover { background: var(--accent-hover) !important; }
 
 
 
 /* ── Toasts ── */
+.app-confirm-modal > .modal-body {
+  background: var(--surface);
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-14);
+}
 .toast-container {
   position: fixed;
   top: 56px;
@@ -166,14 +174,14 @@
   align-items: flex-start;
   gap: 10px;
   padding: 8px 14px;
-  border-radius: var(--radius-sm);
+  border-radius: var(--r-6);
   background: var(--surface-bright);
-  border: 1px solid var(--border-light);
+  border: 1px solid var(--line-2);
   color: var(--text);
-  font-size: 12px;
+  font-size: var(--fs-small);
   box-shadow: var(--shadow-lg);
   pointer-events: auto;
-  animation: slideIn 0.2s ease;
+  animation: slideIn var(--speed) var(--ease);
   max-width: 320px;
 }
 .toast-message {
@@ -182,15 +190,30 @@
   overflow-wrap: anywhere;
 }
 .toast-close {
+  appearance: none;
+  background: transparent;
+  border: 0;
+  padding: 2px;
+  color: inherit;
+  font-family: inherit;
   flex: 0 0 auto;
   cursor: pointer;
   opacity: 0.8;
-  font-size: 14px;
+  font-size: var(--fs-body);
   line-height: 1;
   margin-top: 1px;
 }
 .toast-close:hover {
   opacity: 1;
+}
+.toast-message summary {
+  margin-top: 6px;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+.toast-detail {
+  margin-top: 6px;
+  white-space: pre-wrap;
 }
 .toast.success { border-left: 3px solid var(--green); }
 .toast.error { border-left: 3px solid var(--red); }
@@ -215,7 +238,7 @@
   display: none;
   position: fixed;
   inset: 0;
-  background: rgba(0,0,0,0.6);
+  background: var(--overlay-bg);
   z-index: 2000;
   align-items: center;
   justify-content: center;
@@ -226,8 +249,8 @@
   max-width: 700px;
   max-height: 80vh;
   background: var(--surface);
-  border: 1px solid var(--border-light);
-  border-radius: var(--radius-lg);
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-14);
   box-shadow: var(--shadow-lg);
   display: flex;
   flex-direction: column;
@@ -238,23 +261,45 @@
   align-items: center;
   justify-content: space-between;
   padding: 12px 16px;
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid var(--line-1);
   font-weight: 600;
-  font-size: 14px;
+  font-size: var(--fs-body);
 }
 .ctx-modal-header button {
   width: 28px;
   height: 28px;
-  border-radius: var(--radius-xs);
+  border-radius: var(--r-4);
   display: flex;
   align-items: center;
   justify-content: center;
   color: var(--text-dim);
-  transition: all var(--speed);
+  transition: background-color var(--speed), color var(--speed), border-color var(--speed), box-shadow var(--speed), opacity var(--speed);
 }
-.ctx-modal-header button:hover { background: var(--red-soft); color: var(--red); }
+.ctx-modal-header button:hover { background: var(--red-10); color: var(--red); }
 .ctx-modal-body {
   padding: 16px;
   overflow-y: auto;
-  font-size: 13px;
+  font-size: var(--fs-body);
+}
+
+/* Responsive content rules moved from ui_polish.css (TK-11). */
+.input-area {
+  padding-inline: clamp(10px, 1.6vw, 18px);
+}
+
+.input-wrap {
+  max-width: 100%;
+}
+
+#input {
+  min-width: 0;
+}
+
+/* Touch-sized composer controls without changing desktop dimensions. */
+@media (max-width: 768px) {
+  .input-area { padding: 8px 14px max(10px, env(safe-area-inset-bottom)); }
+  .input-wrap { gap: 10px; padding: 4px; }
+  #input { min-width: 0; font-size: var(--fs-phone); }
+  .input-area button { min-width: 44px; min-height: 44px; border-radius: var(--r-10); }
+  .send-btn { width: 44px; height: 44px; }
 }

@@ -18,11 +18,13 @@ from typing import Optional
 
 from logger import log, _safe_print
 from model_compat import extract_generate_parts
+from model_usage_owner import before_model_send, track_token_call
 
 
 class OllamaMixin:
     """Ollama HTTP communication layer."""
 
+    @track_token_call
     def _call_ollama(
             self, prompt: str, system: Optional[str] = None,
             stream: bool = False, think: Optional[bool] = None) -> Optional[str]:
@@ -58,6 +60,7 @@ class OllamaMixin:
                 if provider:
                     resp = provider.generate(prompt, system=system, stream=True, options=payload.get('options'))
                 else:
+                    before_model_send('ollama')
                     resp = requests.post(
                         f"{self.base_url}/api/generate",
                         json=payload,
@@ -123,6 +126,7 @@ class OllamaMixin:
                     if provider:
                         data = provider.generate_sync(prompt, system=system, options=payload.get('options'))
                     else:
+                        before_model_send('ollama')
                         response = requests.post(
                             f"{self.base_url}/api/generate",
                             json=payload,
@@ -173,6 +177,7 @@ class OllamaMixin:
                     return None
             return None
 
+    @track_token_call
     def _call_ollama_silent(
             self, prompt: str, system: Optional[str] = None,
             think: Optional[bool] = None) -> Optional[str]:
@@ -204,6 +209,7 @@ class OllamaMixin:
                 if provider:
                     response = provider.generate(prompt, system=system, stream=True, options=payload.get('options'))
                 else:
+                    before_model_send('ollama')
                     response = requests.post(
                         f"{self.base_url}/api/generate",
                         json=payload,

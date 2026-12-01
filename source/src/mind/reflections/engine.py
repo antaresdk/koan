@@ -1,4 +1,4 @@
-"""
+﻿"""
 Koan Reflections — Главный класс KoanReflections.
 
 Наследует все миксины, содержит __init__, wire, lifecycle, _loop, _choose_mode,
@@ -20,8 +20,8 @@ from .constants import (
     MODE_CONTEXT_PROCESS, MODE_LEARN, MODE_DIGEST, MODE_KNOWLEDGE_PROCESS,
     MODE_SELF_REVIEW, MODE_RESEARCH, MODE_STRATEGY,
     MODE_MONITOR,  # mechanical-only — keeps UI labels/dispatch working
-    MODE_CHANNEL_SYNC, MODE_DEVICE_PATTERNS, MODE_DEVICE_LEARN, MODE_RESOURCE_LEARN,
-    MODE_RESOURCE_GRAPH_TASK, MODE_RECIPE_BUILDER,
+    MODE_CHANNEL_SYNC, MODE_DEVICE_PATTERNS, MODE_DEVICE_LEARN,
+    MODE_RECIPE_BUILDER,
     HOUSEKEEP_INTERVAL, AUDIT_INTERVAL, DIGEST_INTERVAL,
     AUDIT_MIN_SECONDS, RESEARCH_MIN_SECONDS, LEARN_MIN_SECONDS,
     KNOWLEDGE_PROCESS_INTERVAL, SELF_REVIEW_INTERVAL, STRATEGY_INTERVAL,
@@ -29,7 +29,6 @@ from .constants import (
     KNOWLEDGE_PROCESS_MIN_SECONDS, MONITOR_MIN_SECONDS, CHANNEL_SYNC_MIN_SECONDS,
     CHANNEL_SYNC_INTERVAL, DEVICE_PATTERNS_INTERVAL,
     DEVICE_LEARN_INTERVAL, DEVICE_LEARN_MIN_SECONDS,
-    RESOURCE_LEARN_INTERVAL, RESOURCE_LEARN_MIN_SECONDS,
 )
 from .balancer import CognitiveBalancer
 from .modes import ModesMixin
@@ -39,6 +38,7 @@ from autonomy.perception_metrics_emitter import (
     maybe_emit_attention_required,
     maybe_emit_metrics,
 )
+from autonomy import background_budget
 from koan_self.readiness_probe import build_readiness_snapshot
 from koan_self.readiness_runner import run_readiness_tick
 from .agent import AgentMixin
@@ -440,7 +440,7 @@ class KoanReflections(ModesMixin, AgentMixin, OllamaMixin,
         },
     }
 
-    SURFACES_TYPE = "surfaces"
+    SURFACES_TYPE = "resource_surfaces"
     SURFACES_SCHEMA = {
         "surface_id": {
             "type": "string",
@@ -573,7 +573,7 @@ class KoanReflections(ModesMixin, AgentMixin, OllamaMixin,
         },
     }
 
-    SURFACE_TRANSITIONS_TYPE = "surface_transitions"
+    SURFACE_TRANSITIONS_TYPE = "resource_navigation_transitions"
     SURFACE_TRANSITIONS_SCHEMA = {
         "transition_id": {
             "type": "string",
@@ -930,6 +930,8 @@ class KoanReflections(ModesMixin, AgentMixin, OllamaMixin,
         self._context_fn: Optional[Callable] = None
         self._activity_monitor = None
         self._scheduler = None
+        # Живое окно сигналов — выставляется в wire() из tools_manager (T-2463)
+        self.domain_services = None
         self._preflight = PreflightGuards(self)
 
         # Балансировщик — отдельная сущность с персистенцией
@@ -1000,6 +1002,10 @@ class KoanReflections(ModesMixin, AgentMixin, OllamaMixin,
         self._perception_types_ensured: bool = False
         self._perception_last_attention_hour = None  # для дедупа attention_required по часам
 
+        # ── Бюджет фона: пауза платных/бесплатных моделей сверх часового лимита ──
+        self._background_budget = background_budget.BackgroundBudget()
+        self._last_budget_hold_log: float = 0.0
+
         # ── Readiness loop (TC-7c, 2026-04-28) — periodic infrastructure_readiness tick ──
         self._readiness_types_ensured: bool = False
         self._readiness_last_tick: float = 0.0   # time.monotonic()
@@ -1011,6 +1017,8 @@ class KoanReflections(ModesMixin, AgentMixin, OllamaMixin,
         # Создаётся в wire() когда CC_RUNTIME_ENABLED True (default).
         # При явном False в feature_flags — None (kill-switch для dev).
         self._control_runtime = None  # type: Optional[Any]
+        self._body_cohort = None  # inert, terminal engine-owned generation
+        self._body_cohort_retired = False
 
         # Статистика
         self._stats = {
@@ -1108,7 +1116,6 @@ class KoanReflections(ModesMixin, AgentMixin, OllamaMixin,
         # Задачи теперь внутри Stack('task') в StackManager
         self._task_stack = self._balancer.get(MODE_TASK)
         self._all_task_stack = self._task_stack
-        self._resource_graph_task_stack = self._balancer.get(MODE_RESOURCE_GRAPH_TASK)
         if not hasattr(self._task_stack, 'list_tasks'):
             log.warn("reflections",
                 f"task_stack is {type(self._task_stack).__name__}, expected Stack")
@@ -1127,6 +1134,8 @@ class KoanReflections(ModesMixin, AgentMixin, OllamaMixin,
         self._activity_monitor = activity_monitor
         self._scheduler = scheduler
 
+        self.domain_services = getattr(tools_manager, "domain_services", None)
+
         # ── Auto-create postmortem review when a task fails outside of
         # the normal review pipeline (ToolGuard breaker, dispatcher errors,
         # context_process failures, etc.). Single hook on the task stack
@@ -1144,7 +1153,9 @@ class KoanReflections(ModesMixin, AgentMixin, OllamaMixin,
 
         # VisionDescriber: универсальная система описания изображений
         self._vision_describer = VisionDescriber(
-            get_vision_provider=self._resolve_vision_provider  # type: ignore[arg-type]
+            get_vision_provider=self._resolve_vision_provider,
+            get_settings=lambda: self._base_config,
+            data_root=self.workspace,
         )
 
         # ResourceConnector: стандартизированный коннектор к ресурсам
@@ -1181,9 +1192,9 @@ class KoanReflections(ModesMixin, AgentMixin, OllamaMixin,
         self._ensure_resources()
         self._ensure_access_points()
         self._ensure_session_states()
-        self._ensure_surfaces()
+        self._ensure_resource_surfaces()
         self._ensure_recipes()
-        self._ensure_surface_transitions()
+        self._ensure_resource_navigation_transitions()
         self._ensure_repositories()
         self._ensure_channels()
         self._ensure_research_entities()
@@ -1206,7 +1217,6 @@ class KoanReflections(ModesMixin, AgentMixin, OllamaMixin,
         b = self._balancer
         b.register(MODE_REFLECT, pending_fn=None)          # всегда доступен
         b.register(MODE_TASK)                              # → QueueAdapter (SQLite)
-        b.register(MODE_RESOURCE_GRAPH_TASK)               # → filtered QueueAdapter (SQLite)
         b.register(MODE_REVIEW)                            # → ReviewQueue (SQLite)
         b.register(MODE_CONTEXT_PROCESS)                   # items в Stack (JSON)
         b.register(MODE_RESEARCH,
@@ -1253,9 +1263,6 @@ class KoanReflections(ModesMixin, AgentMixin, OllamaMixin,
                    min_seconds=DEVICE_LEARN_MIN_SECONDS)  # opt-in periodic fallback
         else:
             b.unregister(MODE_DEVICE_LEARN)
-        b.register(MODE_RESOURCE_LEARN, pending_fn=None,
-               interval=RESOURCE_LEARN_INTERVAL,
-               min_seconds=RESOURCE_LEARN_MIN_SECONDS)  # periodic on-demand analysis of runtime instability
         b.register(MODE_RECIPE_BUILDER,
                pending_fn=self._pending_recipe_requests_count)  # triggered by user requests, M4.4
 
@@ -1554,10 +1561,12 @@ class KoanReflections(ModesMixin, AgentMixin, OllamaMixin,
         Default ON (полный переезд). Флаг — kill-switch для разработчика;
         при явном False в feature_flags.json runtime не создаётся.
 
-        signal_writer берётся из tools_manager.signal_window если есть.
+        Квитанции действий передаются предметному сервису ToolsManager.
         Идемпотентно: повторный вызов не пересоздаёт singleton.
         """
         if self._control_runtime is not None:
+            return
+        if getattr(self, "_body_cohort_retired", False):
             return
         try:
             from feature_flags import CC_RUNTIME_ENABLED
@@ -1566,20 +1575,32 @@ class KoanReflections(ModesMixin, AgentMixin, OllamaMixin,
                 # Kill-switch активен.
                 return
             from computer_control.runtime import ControlRuntime
+            from computer_control.body_process import BodyProcessCohort
+            if getattr(self, "_body_cohort", None) is None:
+                self._body_cohort = BodyProcessCohort()
+            # stop may have retired this engine while the inert owner was built.
+            if getattr(self, "_body_cohort_retired", False):
+                self._body_cohort.retire()
+                return
             tm = self._tools_manager
-            sw = getattr(tm, "signal_window", None) if tm is not None else None
-            writer = sw.write if sw is not None else None
+            writer = getattr(tm, "_accept_action_receipt", None) if tm is not None else None
             # CC-B: default whitelist — только ``edit_file`` (anchor-based
             # правка существующих файлов). Расширяется по мере подключения
             # backend'ов и появления тестов на каждую capability.
             self._control_runtime = ControlRuntime(
-                signal_writer=writer,
+                body_cohort=self._body_cohort,
+                receipt_callback=writer,
                 device_id="self",
                 allowed_capabilities=frozenset({"edit_file"}),
                 on_attention_required=self._cc_attention_to_feed,
             )
             log.ok("cc", "ControlRuntime singleton создан (CC-A, default ON)")
         except Exception as e:
+            cohort = getattr(self, "_body_cohort", None)
+            if cohort is not None:
+                cohort.retire()
+                self._body_cohort = None
+                self._body_cohort_retired = True
             log.warn("cc", f"ControlRuntime init skipped: {e}")
             self._control_runtime = None
 
@@ -1588,11 +1609,11 @@ class KoanReflections(ModesMixin, AgentMixin, OllamaMixin,
         return self._control_runtime
 
     def _cc_attention_to_feed(self, *, capability: str, route: str, reason: str,
-                              cause_signal_id: str, session_id: str,
+                              cause_action_id: str, session_id: str,
                               target: dict, evidence: dict) -> None:
         """CC-D: ControlRuntime escalation → feed-event ``cc_attention``.
 
-        Отдельно от телеметрии (signal_window) — сюда идёт только то,
+        В пользовательскую ленту — сюда идёт только то,
         что требует внимания пользователя в сознательном контуре.
         Title ≤ 15 слов. Контур ``conscious``.
         """
@@ -1618,7 +1639,7 @@ class KoanReflections(ModesMixin, AgentMixin, OllamaMixin,
                     "capability": capability,
                     "route": route,
                     "reason": reason,
-                    "cause_signal_id": cause_signal_id,
+                    "cause_action_id": cause_action_id,
                     "session_id": session_id,
                     "target": target,
                     "evidence": evidence,
@@ -1985,17 +2006,12 @@ class KoanReflections(ModesMixin, AgentMixin, OllamaMixin,
 
         # Canonical all-task view for GUI CRUD and review resume.
         all_task_adapter = QueueAdapter(task_eq, mode=MODE_TASK)
-        # Runtime stacks split the same queue by source so resource-graph
-        # maintenance gets its own balancer slot and weight.
+        # Задачи перепроверки старого графа (source=resource_learn) снятый режим
+        # больше не исполняет: они ждут в очереди своей очистки, а не агента.
         task_adapter = FilteredQueueAdapter(
             task_eq,
             mode=MODE_TASK,
             exclude_source="resource_learn",
-        )
-        resource_graph_task_adapter = FilteredQueueAdapter(
-            task_eq,
-            mode=MODE_RESOURCE_GRAPH_TASK,
-            include_source="resource_learn",
         )
 
         # Create ReviewQueue (extends QueueAdapter with review-specific methods)
@@ -2003,13 +2019,11 @@ class KoanReflections(ModesMixin, AgentMixin, OllamaMixin,
 
         # Inject into balancer (replaces old Stacks, transfers scheduling metadata)
         self._balancer.set_queue(MODE_TASK, task_adapter)
-        self._balancer.set_queue(MODE_RESOURCE_GRAPH_TASK, resource_graph_task_adapter)
         self._balancer.set_queue(MODE_REVIEW, review_queue)
 
         # Update internal references
         self._all_task_stack = all_task_adapter
         self._task_stack = task_adapter
-        self._resource_graph_task_stack = resource_graph_task_adapter
         self._review_stack = review_queue
         self._review_manager = review_queue
 
@@ -2030,11 +2044,11 @@ class KoanReflections(ModesMixin, AgentMixin, OllamaMixin,
             except Exception as e:
                 log.warn("queue", f"recover_stale({eq.type_id}): {e}")
 
-        log.ok("queue", "SQLite-backed queues injected for tasks, resource_graph_task, reviews, context, research")
+        log.ok("queue", "SQLite-backed queues injected for tasks, reviews, context, research")
 
     def _inject_context_research_queues(self, em):
         """Create and inject EntityQueues for context_process and research modes."""
-        from queue_adapter import QueueAdapter
+        from queue_adapter import FilteredQueueAdapter, QueueAdapter
         from entity_queue import EntityQueue
 
         tm = self._tools_manager
@@ -2057,7 +2071,11 @@ class KoanReflections(ModesMixin, AgentMixin, OllamaMixin,
             if hasattr(old_ctx, '_items_file') and getattr(old_ctx, 'has_items', False):
                 self._migrate_stack_to_entity(old_ctx, ctx_eq, "context_queue")
 
-            ctx_adapter = QueueAdapter(ctx_eq, mode=MODE_CONTEXT_PROCESS)
+            # Body attention has no admitted summary recipient; retain its rows
+            # in the shared queue without dispatching them as summary contexts.
+            ctx_adapter = FilteredQueueAdapter(
+                ctx_eq, mode=MODE_CONTEXT_PROCESS, exclude_source="body_event",
+            )
             self._balancer.set_queue(MODE_CONTEXT_PROCESS, ctx_adapter)
             self._ctx_stack = ctx_adapter
             log.ok("queue", "Context queue → SQLite EntityQueue")
@@ -2205,6 +2223,10 @@ class KoanReflections(ModesMixin, AgentMixin, OllamaMixin,
 
     def stop(self):
         """Полная остановка потока."""
+        self._body_cohort_retired = True
+        cohort = getattr(self, "_body_cohort", None)
+        if cohort is not None:
+            cohort.retire()
         if not self._running:
             return
         self._running = False
@@ -2217,6 +2239,28 @@ class KoanReflections(ModesMixin, AgentMixin, OllamaMixin,
             self._watchdog_thread.join(timeout=3)
         self._watchdog_thread = None
         log.ok("reflections", "Фоновый поток остановлен")
+
+    def ensure_threads_alive(self) -> dict[str, Any]:
+        """Restart reflection/watchdog threads if they died while ``_running``."""
+        if not self._running or self._stop_event.is_set():
+            return {"restarted": []}
+        restarted: list[str] = []
+        if self._thread is None or not self._thread.is_alive():
+            log.warn("reflections", "Фоновый поток умер — перезапуск")
+            self._thread = threading.Thread(
+                target=self._loop, daemon=True, name="koan-reflections",
+            )
+            self._thread.start()
+            restarted.append("reflections")
+            self._last_heartbeat = time.monotonic()
+        if self._watchdog_thread is None or not self._watchdog_thread.is_alive():
+            log.warn("reflections", "Watchdog умер — перезапуск")
+            self._watchdog_thread = threading.Thread(
+                target=self._watchdog_loop, daemon=True, name="koan-watchdog",
+            )
+            self._watchdog_thread.start()
+            restarted.append("watchdog")
+        return {"restarted": restarted}
 
     def interrupt(self, correlation_id: str = ""):
         """Прервать текущую активность (пользователь ввёл команду).
@@ -2313,8 +2357,7 @@ class KoanReflections(ModesMixin, AgentMixin, OllamaMixin,
         mechanism can decide whether to retry, drop, or escalate.
         """
         stacks = []
-        for attr in ("_task_stack", "_all_task_stack",
-                     "_resource_graph_task_stack"):
+        for attr in ("_task_stack", "_all_task_stack"):
             s = getattr(self, attr, None)
             if s is not None and s not in stacks:
                 stacks.append(s)
@@ -2409,6 +2452,21 @@ class KoanReflections(ModesMixin, AgentMixin, OllamaMixin,
         При выходе — восстанавливаем сохранённое значение.
         Не персистим изменение (не вызываем set_idle_power),
         чтобы не засорять _balance.json временными переключениями.
+
+        **Что это гасит, а что гасить не вправе (T-2562).** Снижение мощности — про
+        бюджет процессора ради игры, а не про приватность: полноэкранный гейт съёмки
+        снят (§I-D1, Q-094/Q-095), и `surface_capture` полноэкранное окно не
+        останавливает. Но мощность управляет паузой главного цикла (`MAX_PAUSE` 120 с),
+        а механический тик — единственное, что двигает тихую съёмку с её интервалом
+        15 или 60 с. Получалось, что снятый гейт возвращался через бюджет: съёмка в
+        игре не останавливалась, а замедлялась вчетверо-шестеро.
+
+        Решено разделить. Мощность по-прежнему гасит дорогое — цепочки с LLM, ради
+        которых порог и вводился. Механические задачи она больше не тормозит:
+        `_cap_pause_by_mechanical` обрезает паузу до ближайшей задачи по интервалу.
+        Основание — числа замера 2026-09-24: захват в полноэкранной игре стоит 0,41%
+        одного ядра и 1,95% кодировщика при загрузке видеокарты 82,3%. Такой ценой
+        игре не мешают, а частотой съёмки в игре платить не за что.
         """
         if is_fullscreen:
             self._saved_idle_power_fs = self._idle_power
@@ -2426,6 +2484,32 @@ class KoanReflections(ModesMixin, AgentMixin, OllamaMixin,
                 log.ok("reflections",
                        f"🖥 Fullscreen OFF → idle_power {restored:.0%} (восстановлено)")
 
+    def _cap_pause_by_mechanical(self, pause: float) -> float:
+        """Пауза цикла не длиннее срока ближайшей механической задачи (T-2562).
+
+        Механические задачи (тихая съёмка, мониторинг каналов, аудит) несут свой
+        интервал и LLM не трогают, но выполняются они только на обороте главного цикла.
+        Значит их настоящий период — не заявленный интервал, а пауза цикла, если та
+        длиннее. При полноэкранном окне мощность падает до 0.01, пауза упирается в
+        `MAX_PAUSE` 120 с — и съёмка с интервалом 60 с шла раз в две минуты, а с
+        интервалом 15 с (срочный сбор) — в восемь раз реже заявленного.
+
+        Обрезка снимает это, ничего не ломая в бюджете: цикл просыпается, дёшево
+        (проверка времени) прогоняет механику и — если дорогого делать нечего — снова
+        засыпает. Цепочки с LLM по-прежнему разрежены мощностью: она решает, что
+        делать на обороте, а здесь решается только, когда обороту быть.
+        """
+        scheduler = getattr(self, "_mechanical", None)
+        if scheduler is None:
+            return pause
+        try:
+            wait = scheduler.seconds_until_next_due()
+        except Exception:
+            return pause
+        if wait is None:
+            return pause
+        return max(float(self.PAUSE_BETWEEN), min(float(pause), float(wait)))
+
     def _interrupted(self) -> bool:
         """Проверить, было ли прерывание."""
         return self._interrupt_event.is_set() or self._stop_event.is_set()
@@ -2442,6 +2526,61 @@ class KoanReflections(ModesMixin, AgentMixin, OllamaMixin,
 
     INTERRUPT_SAFETY_TIMEOUT = 120  # Макс время ожидания (сек)
     HEARTBEAT_INTERVAL = 5           # Логировать heartbeat каждые N циклов
+    BUDGET_HOLD_WAIT = 15            # Пауза по бюджету: следующая проверка через N секунд
+    BUDGET_HOLD_LOG_INTERVAL = 300   # Строка в журнал о паузе — не чаще раза в N секунд
+
+    def _budget_holds(self, mode: str) -> bool:
+        """Не пускать режим, если класс его модели (платная/Ollama) сверх часового лимита.
+
+        Задачу или ревью, поставленные человеком, и режим, назначенный force_next_mode,
+        бюджет не держит. Чат сюда не приходит вовсе. Пауза и её снятие — по записи в ленте.
+        """
+        self._update_background_budget()
+        balancer = self._balancer
+        if getattr(balancer, "_last_was_user_task", False) or getattr(balancer, "_last_was_forced", False):
+            return False
+        cls = self._mode_budget_class(mode)
+        if not self._background_budget.blocks(cls):
+            return False
+        now = time.monotonic()
+        if now - self._last_budget_hold_log > self.BUDGET_HOLD_LOG_INTERVAL:
+            self._last_budget_hold_log = now
+            log.data("reflections", "budget",
+                     f"{mode}: пауза по бюджету ({cls}, "
+                     f"{self._background_budget.used.get(cls, 0)} токенов за час)")
+        return True
+
+    def _update_background_budget(self) -> None:
+        """Пересчитать токены часа по классам; начало и конец паузы — в ленту."""
+        from datetime import datetime as _dt, timezone as _tz
+        try:
+            from token_tracker import token_tracker
+            calls = token_tracker.get_calls()
+        except Exception:
+            calls = []
+        used = background_budget.hourly_tokens(calls, _dt.now(_tz.utc))
+        limits = background_budget.limits(self._base_config)
+        for change in self._background_budget.update(used, limits):
+            entry = change.feed()
+            if change.paused:
+                log.warn("reflections", entry["title"])
+            else:
+                log.ok("reflections", entry["title"])
+            self._push_feed(entry["type"], entry["title"], entry["body"],
+                            entry["data"], source="budget")
+
+    def _mode_budget_class(self, mode: str) -> str:
+        """Платная или бесплатная модель у режима: mode → group → дефолтная модель."""
+        fallback = background_budget.provider_class(
+            getattr(self._default_llm_provider, "provider_type", ""))
+        default_model = self._default_ollama_model or ""
+        profile_key = self._balancer.resolve_model(mode, global_default=default_model)
+        return background_budget.model_class(
+            profile_key,
+            self._base_config.get("model_profiles", {}) or {},
+            self._balancer.model_pools or {},
+            fallback,
+        )
 
     def _loop(self):
         """Фоновый цикл: ждём idle → выбираем режим → пушим в очередь."""
@@ -2589,7 +2728,13 @@ class KoanReflections(ModesMixin, AgentMixin, OllamaMixin,
                     continue
 
             # Выбираем режим: размышление, задача или уборка
-            mode = self._choose_mode()
+            try:
+                mode = self._choose_mode()
+            except Exception as exc:
+                log.warn("reflections", f"choose_mode failed: {exc}")
+                self._last_heartbeat = time.monotonic()
+                time.sleep(2)
+                continue
 
             preflight = self._run_mode_preflight(mode)
             if preflight and getattr(preflight, "action", "allow") != "allow":
@@ -2606,6 +2751,18 @@ class KoanReflections(ModesMixin, AgentMixin, OllamaMixin,
                 self._copilot_enqueue_mode(mode)
                 self._last_heartbeat = time.monotonic()
                 time.sleep(2)  # Не спамим очередь
+                continue
+
+            # ── Бюджет фона: модель режима сверх часового лимита — ждём ──
+            try:
+                _held = self._budget_holds(mode)
+            except Exception as exc:
+                log.warn("reflections", f"budget check failed [{mode}]: {exc}")
+                _held = False
+            if _held:
+                self._last_heartbeat = time.monotonic()
+                if self._stop_event.wait(timeout=self.BUDGET_HOLD_WAIT):
+                    break
                 continue
 
             # ── Замеряем время выполнения цепочки ──
@@ -2640,7 +2797,6 @@ class KoanReflections(ModesMixin, AgentMixin, OllamaMixin,
 
                 _mode_priority = {
                     MODE_TASK: Priority.USER_SCHEDULED,     # P3 — задачи пользователя
-                    MODE_RESOURCE_GRAPH_TASK: Priority.BACKGROUND,
                     MODE_REVIEW: Priority.USER_SCHEDULED,   # P3 — ревью задач
                     MODE_REFLECT: Priority.BACKGROUND,      # P4
                     MODE_CONTEXT_PROCESS: Priority.BACKGROUND,
@@ -2650,7 +2806,6 @@ class KoanReflections(ModesMixin, AgentMixin, OllamaMixin,
                     MODE_CHANNEL_SYNC: Priority.BACKGROUND,
                     MODE_DEVICE_PATTERNS: Priority.MAINTENANCE,
                     MODE_DEVICE_LEARN: Priority.BACKGROUND,
-                    MODE_RESOURCE_LEARN: Priority.BACKGROUND,
                     MODE_RECIPE_BUILDER: Priority.USER_SCHEDULED,  # P3 — явная заявка пользователя
                     MODE_KNOWLEDGE_PROCESS: Priority.BACKGROUND,
                     MODE_SELF_REVIEW: Priority.BACKGROUND,
@@ -2740,6 +2895,7 @@ class KoanReflections(ModesMixin, AgentMixin, OllamaMixin,
             else:
                 pause = max(self.PAUSE_BETWEEN, N * (1.0 - P) / P)
             pause = min(pause, self.MAX_PAUSE)  # Жёсткий потолок
+            pause = self._cap_pause_by_mechanical(pause)
             if pause > 1:
                 log.action("reflections",
                     f"⏸ пауза {pause:.0f}с (цепочка={N:.0f}с, P={P:.0%})")
@@ -2755,68 +2911,75 @@ class KoanReflections(ModesMixin, AgentMixin, OllamaMixin,
         """
         log.ok("reflections", f"Watchdog запущен (порог: {self.WATCHDOG_STALE_THRESHOLD}с)")
         while self._running and not self._stop_event.is_set():
+            try:
+                self._watchdog_tick()
+            except Exception as exc:
+                log.warn("reflections", f"Watchdog tick failed: {exc}")
             self._stop_event.wait(timeout=self.WATCHDOG_CHECK_INTERVAL)
-            if not self._running or self._stop_event.is_set():
-                break
-            if self._last_heartbeat <= 0:
-                continue  # Ещё не стартовал
-
-            stale = time.monotonic() - self._last_heartbeat
-            if stale > self.WATCHDOG_STALE_THRESHOLD:
-                # Если executor обрабатывает user-задачу — цикл ждёт, не завис
-                _running = None
-                if self._priority_queue:
-                    _running = self._priority_queue.get_running()
-                if _running and _running.channel in ("user", "satellite"):
-                    continue
-                mode = self._current_mode or "unknown"
-                log.warn("reflections",
-                    f"🐕 Watchdog: цикл завис! heartbeat {stale:.0f}с назад "
-                    f"(порог {self.WATCHDOG_STALE_THRESHOLD}с), режим={mode}")
-
-                # Принудительно закрываем HTTP-соединение
-                resp = self._current_response
-                if resp is not None:
-                    try:
-                        resp.close()
-                    except Exception:
-                        pass
-                    self._current_response = None
-                    log.warn("reflections", "🐕 Watchdog: HTTP-соединение закрыто принудительно")
-
-                # Принудительно убиваем зависший subprocess (shell-команда)
-                try:
-                    tm = getattr(self, '_tools_manager', None)
-                    if tm:
-                        tt = getattr(tm, 'terminal', None)
-                        if tt and hasattr(tt, 'kill_current_process'):
-                            tt.kill_current_process()
-                            log.warn("reflections", "🐕 Watchdog: subprocess убит принудительно")
-                except Exception:
-                    pass
-
-                # Ставим interrupt чтобы выйти из цикла
-                self._interrupt_event.set()
-
-                # Обновляем heartbeat чтобы не спамить
-                self._last_heartbeat = time.monotonic()
-
-                # Toast: системное уведомление о watchdog-срабатывании
-                try:
-                    from notifier import notify_user
-                    notify_user(
-                        "warn",
-                        "🐕 Watchdog: фоновый цикл перезапущен",
-                        f"Режим: {mode}, время зависания: {stale:.0f}с. HTTP-соединение закрыто.",
-                    )
-                except Exception:
-                    pass
-
-                # Сброс active-флагов
-                self._active = False
-                self._current_mode = None
-
         log.ok("reflections", "Watchdog остановлен")
+
+    def _watchdog_tick(self):
+        if not self._running or self._stop_event.is_set():
+            return
+        if self._last_heartbeat <= 0:
+            return  # Ещё не стартовал
+
+        stale = time.monotonic() - self._last_heartbeat
+        if stale <= self.WATCHDOG_STALE_THRESHOLD:
+            return
+
+        # Если executor обрабатывает user-задачу — цикл ждёт, не завис
+        _running = None
+        if self._priority_queue:
+            _running = self._priority_queue.get_running()
+        if _running and _running.channel in ("user", "satellite"):
+            return
+        mode = self._current_mode or "unknown"
+        log.warn("reflections",
+            f"🐕 Watchdog: цикл завис! heartbeat {stale:.0f}с назад "
+            f"(порог {self.WATCHDOG_STALE_THRESHOLD}с), режим={mode}")
+
+        # Принудительно закрываем HTTP-соединение
+        resp = self._current_response
+        if resp is not None:
+            try:
+                resp.close()
+            except Exception:
+                pass
+            self._current_response = None
+            log.warn("reflections", "🐕 Watchdog: HTTP-соединение закрыто принудительно")
+
+        # Принудительно убиваем зависший subprocess (shell-команда)
+        try:
+            tm = getattr(self, '_tools_manager', None)
+            if tm:
+                tt = getattr(tm, 'terminal', None)
+                if tt and hasattr(tt, 'kill_current_process'):
+                    tt.kill_current_process()
+                    log.warn("reflections", "🐕 Watchdog: subprocess убит принудительно")
+        except Exception:
+            pass
+
+        # Ставим interrupt чтобы выйти из цикла
+        self._interrupt_event.set()
+
+        # Обновляем heartbeat чтобы не спамить
+        self._last_heartbeat = time.monotonic()
+
+        # Toast: системное уведомление о watchdog-срабатывании
+        try:
+            from notifier import notify_user
+            notify_user(
+                "warn",
+                "🐕 Watchdog: фоновый цикл перезапущен",
+                f"Режим: {mode}, время зависания: {stale:.0f}с. HTTP-соединение закрыто.",
+            )
+        except Exception:
+            pass
+
+        # Сброс active-флагов
+        self._active = False
+        self._current_mode = None
 
     def _choose_mode(self) -> str:
         """Делегирует выбор режима балансировщику."""

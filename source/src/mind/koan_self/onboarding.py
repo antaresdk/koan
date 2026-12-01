@@ -295,17 +295,59 @@ class ForgetAreaPlan:
         return sum(len(v) for v in self.by_type.values())
 
 
+_FORGET_PAGE = 1000
+
+
+def _all_items(em: Any, type_id: str) -> list[dict[str, Any]]:
+    """Все записи типа, постранично.
+
+    ``list_entries`` без ``limit`` при числе записей больше 5000 молча отдаёт
+    5000 новейших — «забыть зону» не видела бы старые записи зоны.
+    Тип, которого нет (``success: False``), — пусто; ошибка чтения — наверх.
+    """
+    items: list[dict[str, Any]] = []
+    offset = 0
+    while True:
+        try:
+            res = em.list_entries(type_id, fields=["*"], limit=_FORGET_PAGE, offset=offset)
+        except TypeError:
+            res = em.list_entries(type_id, fields=["*"])
+            return [i for i in (res or {}).get("items", []) if isinstance(i, dict)]
+        if not isinstance(res, dict) or res.get("success") is False:
+            return items
+        page = [i for i in res.get("items", []) if isinstance(i, dict)]
+        items.extend(page)
+        if len(page) < _FORGET_PAGE:
+            return items
+        offset += _FORGET_PAGE
+
+
 def _entries_for_area(em: Any, type_id: str, area_id: str) -> list[str]:
-    try:
-        res = em.list_entries(type_id, fields=["*"])
-    except Exception:
-        return []
     out: list[str] = []
-    for item in res.get("items", []):
+    for item in _all_items(em, type_id):
         data = item.get("data") or {}
         if data.get("area_id") == area_id:
             out.append(str(item.get("entry_id") or item.get("id") or ""))
     return [x for x in out if x]
+
+
+class ForgetAreaError(RuntimeError):
+    """«Забыть зону» выполнилась не целиком: часть записей осталась.
+
+    ``deleted`` — что удалено по типам, ``failed`` — ``(type_id, entry_id,
+    причина)`` для каждой неудалённой записи. Обещание человеку «забудь» не
+    выполнено, и вызывающий обязан это показать, а не отчитаться успехом.
+    """
+
+    def __init__(self, area_id: str, deleted: dict[str, int],
+                 failed: list[tuple[str, str, str]]) -> None:
+        self.area_id = area_id
+        self.deleted = dict(deleted)
+        self.failed = list(failed)
+        super().__init__(
+            f"forget area '{area_id}': {len(failed)} entries not deleted "
+            f"(first: {failed[0][0]} #{failed[0][1]} — {failed[0][2]})"
+        )
 
 
 def forget_area_plan(em: Any, area_id: str) -> ForgetAreaPlan:
@@ -324,19 +366,36 @@ def forget_area_plan(em: Any, area_id: str) -> ForgetAreaPlan:
 
 
 def execute_forget_area(em: Any, area_id: str) -> dict[str, int]:
-    """Удалить все NOT-protected записи зоны. Возвращает счётчики удалений."""
+    """Удалить все NOT-protected записи зоны. Возвращает счётчики удалений.
+
+    Удаление — ``EntityManager.remove_entry`` (до T-2600 здесь звался
+    несуществующий ``delete_entry`` под ``except Exception: continue``, и
+    «забыть зону» не удаляла ничего и молчала). ``remove_entry`` на отказ
+    возвращает ``{"success": False}``, а не бросает — поэтому проверяется
+    ответ, а не только отсутствие исключения. Не удалилась хоть одна запись —
+    ``ForgetAreaError`` после попытки удалить все остальные.
+    """
     plan = forget_area_plan(em, area_id)
     deleted: dict[str, int] = {}
+    failed: list[tuple[str, str, str]] = []
     for type_id, ids in plan.by_type.items():
         n = 0
         for entry_id in ids:
             try:
-                if em.delete_entry(type_id, entry_id):
-                    n += 1
-            except Exception:
+                result = em.remove_entry(type_id, int(entry_id) if str(entry_id).isdigit() else entry_id)
+            except Exception as exc:
+                failed.append((type_id, str(entry_id), f"{type(exc).__name__}: {exc}"))
                 continue
+            ok = bool(result.get("success")) if isinstance(result, dict) else bool(result)
+            if ok:
+                n += 1
+            else:
+                reason = result.get("error") if isinstance(result, dict) else "refused"
+                failed.append((type_id, str(entry_id), str(reason or "refused")))
         if n:
             deleted[type_id] = n
+    if failed:
+        raise ForgetAreaError(area_id, deleted, failed)
     return deleted
 
 
@@ -420,6 +479,7 @@ __all__ = [
     "FORGET_AREA_TYPES",
     "FORGET_AREA_PROTECTED_TYPES",
     "ForgetAreaPlan",
+    "ForgetAreaError",
     "forget_area_plan",
     "execute_forget_area",
     "TelemetrySnapshot",

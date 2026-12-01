@@ -45,7 +45,6 @@ _STATUS_FROM_DISPLAY["in_progress"] = STATUS_ACTIVE
 _MODE_META: Dict[str, Dict[str, str]] = {
     "reflect":         {"title": "Размышления",          "icon": "💭"},
     "task":            {"title": "Задачи",               "icon": "⚡"},
-    "resource_graph_task": {"title": "Задачи графа ресурсов", "icon": "🕸"},
     "review":          {"title": "Ревью",                "icon": "🔍"},
     "context_process": {"title": "Обработка контекстов", "icon": "📄"},
     "housekeep":       {"title": "Уборка",               "icon": "🧹"},
@@ -273,6 +272,16 @@ class QueueAdapter:
     def has_work(self) -> bool:
         return self.enabled and self._q.pending_count() > 0
 
+    def count_pending(self) -> int:
+        """Stack-compatible alias: number of pending items in the queue."""
+        try:
+            return int(self._q.pending_count())
+        except Exception:
+            try:
+                return int(self.pending)
+            except Exception:
+                return 0
+
     # ════════════════════════════════════════════
     #  CRUD — Stack-compatible
     # ════════════════════════════════════════════
@@ -466,8 +475,24 @@ class QueueAdapter:
     #  Status transitions — Stack-compatible
     # ════════════════════════════════════════════
 
+    def _clear_reviewing_flag(self, item_id: int) -> None:
+        """Drop data.reviewing so terminal items don't masquerade as 'reviewing'.
+
+        Without this, _flatten() keeps reporting status='reviewing' for
+        done/failed items and stuck-task recovery re-fails them forever.
+        """
+        try:
+            entry = self._q.get(item_id)
+            if entry and (entry.get("data") or {}).get("reviewing"):
+                self._q._em.update_entry(
+                    self._q._type_id, item_id, data={"reviewing": False},
+                )
+        except Exception:
+            pass
+
     def complete(self, item_id: int, result: str = "") -> bool:
         """Mark item as done. Returns True on success."""
+        self._clear_reviewing_flag(item_id)
         try:
             self._q.complete(item_id, result=result)
             return True
@@ -476,6 +501,9 @@ class QueueAdapter:
 
     def fail(self, item_id: int, error: str = "") -> bool:
         """Mark item as failed. Returns True on success."""
+        # Clear the flag BEFORE the transition: even if the item is already
+        # terminal (failed→failed raises), the masquerade must end.
+        self._clear_reviewing_flag(item_id)
         try:
             self._q.fail(item_id, error=error)
         except Exception:
@@ -812,19 +840,22 @@ class FilteredQueueAdapter(QueueAdapter):
         source: Optional[str] = None,
         exclude_source: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
-        if not check_max_concurrent(self._q.active_count(), self._q.max_concurrent):
+        # Share EntityQueue.pop's lock across views of this queue: the capacity
+        # check, filtered selection and transition form one dispatch operation.
+        with self._q._lock:
+            if not check_max_concurrent(self._q.active_count(), self._q.max_concurrent):
+                return None
+            items = self._filtered_pending_entries(source=source, exclude_source=exclude_source)
+            if not items:
+                return None
+            chosen = EntityQueue._highest_priority(items)
+            try:
+                result = self._q._em.transition(self._q._type_id, chosen["id"], STATUS_ACTIVE)
+                if result and result.get("success"):
+                    return self._flatten(result["entry"])
+            except Exception:
+                pass
             return None
-        items = self._filtered_pending_entries(source=source, exclude_source=exclude_source)
-        if not items:
-            return None
-        chosen = EntityQueue._highest_priority(items)
-        try:
-            result = self._q._em.transition(self._q._type_id, chosen["id"], STATUS_ACTIVE)
-            if result and result.get("success"):
-                return self._flatten(result["entry"])
-        except Exception:
-            pass
-        return None
 
     def list_items(self, status: Optional[str] = None) -> List[Dict[str, Any]]:
         if status == "reviewing":

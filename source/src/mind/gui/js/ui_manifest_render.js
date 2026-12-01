@@ -86,16 +86,13 @@ function _renderSidebarTabsFromManifest(manifest) {
     if (!tab.id || !tab.pane_id) continue;
 
     const group = tab.group || 'communication';
-    if (lastGroup && group !== lastGroup) {
-      const divider = document.createElement('div');
-      divider.className = 'sidebar-tab-divider';
-      if (group === 'system') {
-        // Accessible group hint without a floating text label cluttering the
-        // narrow icon rail — the divider visually separates the groups.
-        divider.setAttribute('aria-label', _uiGroupLabel('system', manifest));
-        divider.title = _uiGroupLabel('system', manifest);
-      }
-      root.appendChild(divider);
+    if (group !== lastGroup) {
+      const heading = document.createElement('div');
+      heading.className = 'sidebar-group-label';
+      heading.textContent = _uiGroupLabel(group, manifest);
+      heading.setAttribute('role', 'heading');
+      heading.setAttribute('aria-level', '2');
+      root.appendChild(heading);
     }
     lastGroup = group;
 
@@ -105,7 +102,15 @@ function _renderSidebarTabsFromManifest(manifest) {
     const label = _uiLabel(tab, manifest);
     btn.title = label || tab.id;
     btn.setAttribute('aria-label', label || tab.id);
-    btn.innerHTML = _tabIconSvg(tab.icon);
+    const icon = document.createElement('span');
+    icon.className = 'sidebar-nav-icon';
+    icon.setAttribute('aria-hidden', 'true');
+    icon.innerHTML = _tabIconSvg(tab.icon);
+    const caption = document.createElement('span');
+    caption.className = 'sidebar-nav-label';
+    caption.textContent = label || tab.id;
+    btn.appendChild(icon);
+    btn.appendChild(caption);
     btn.onclick = () => switchTab(tab.id, btn);
     root.appendChild(btn);
   }
@@ -300,14 +305,16 @@ function _renderStatusIndicator(cfg) {
   const host = cfg?.target_id ? document.getElementById(cfg.target_id) : null;
   if (!host) return;
 
-  host.innerHTML = '';
+  if (cfg.id) document.getElementById(cfg.id)?.remove();
   const indicator = document.createElement('div');
   if (cfg.id) indicator.id = cfg.id;
   indicator.className = cfg.class || 'status-indicator';
   indicator.title = cfg.title || '';
 
-  const dot = document.createElement('span');
-  dot.className = cfg.dot_class || 'status-dot-inner';
+  const dot = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  dot.setAttribute('class', 'status-icon');
+  dot.setAttribute('viewBox', '0 0 12 12');
+  dot.setAttribute('aria-hidden', 'true');
   indicator.appendChild(dot);
 
   const label = document.createElement('span');
@@ -316,7 +323,10 @@ function _renderStatusIndicator(cfg) {
   label.textContent = cfg.label || '';
   indicator.appendChild(label);
 
-  host.appendChild(indicator);
+  host.prepend(indicator);
+  indicator.setAttribute('role', 'status');
+  indicator.setAttribute('aria-live', 'polite');
+  if (typeof syncHeaderStatus === 'function') syncHeaderStatus();
 }
 
 function _applyChromeButtonConfig(cfg) {
@@ -383,6 +393,10 @@ function _applyChromeOverlayConfig(cfg) {
 }
 
 function applyComposerSendButtonState(state = 'idle') {
+  if (typeof channelsMgr !== 'undefined' && channelsMgr.activeChannelKey()) {
+    channelsMgr.syncComposer();
+    return;
+  }
   const composer = getUiChromeConfig('composer') || {};
   const sendCfg = composer.send_button || null;
   const buttonId = sendCfg?.target_id || 'sendBtn';
@@ -439,6 +453,14 @@ function renderChromeFromManifest(manifest) {
   if (chrome.status_indicator) {
     _renderStatusIndicator(chrome.status_indicator);
   }
+  const developerToggle = document.getElementById('headerDeveloperToggle');
+  if (developerToggle) developerToggle.checked = manifest.developer_tools?.enabled === true;
+  for (const [id, key] of [['headerDeveloperLabel', 'developer']]) {
+    const node = document.getElementById(id);
+    if (node) node.textContent = chrome.shell?.[key] || '';
+  }
+  const workspaceTabs = document.getElementById('workspaceTabs');
+  if (workspaceTabs) workspaceTabs.setAttribute('aria-label', chrome.shell?.workspace_label || '');
 
   const scrollToBottom = chrome.scroll_to_bottom;
   if (scrollToBottom?.controls_target_id) {
@@ -507,6 +529,7 @@ function renderChromeFromManifest(manifest) {
       hintEl.textContent = composer.hint;
     }
   }
+  if (typeof channelsMgr !== 'undefined') channelsMgr.syncComposer();
 }
 
 function renderPaneFromManifest(paneId) {
@@ -573,11 +596,34 @@ function _renderInfoStatItems(panelId, items, placeholder) {
   const panel = document.getElementById(panelId);
   if (!panel || !Array.isArray(items) || !items.length) return;
 
+  // Conditional status rows keep the last observed state when chrome is rebuilt.
+  const retained = new Map();
+  for (const item of items) {
+    if (!item?.row_id) continue;
+    const row = document.getElementById(item.row_id);
+    const value = document.getElementById(item.value_id);
+    if (row && panel.contains(row) && value && row.contains(value)) {
+      retained.set(item.row_id, {hidden: row.hidden, text: value.textContent,
+        title: value.title, className: value.className});
+    }
+  }
   panel.innerHTML = items.map(item => {
     const valueId = item?.value_id || '';
     const valueClass = ['value', item?.value_class || ''].filter(Boolean).join(' ');
-    return `<div class="stat-item"><span class="label">${item?.label || ''}</span><span class="${valueClass}" id="${valueId}">${item?.placeholder || placeholder || '—'}</span></div>`;
+    const rowId = item?.row_id ? ` id="${esc(item.row_id)}"` : '';
+    const hidden = item?.initially_hidden ? ' hidden' : '';
+    return `<div class="stat-item"${rowId}${hidden}><span class="label">${esc(item?.label || '')}</span><span class="${esc(valueClass)}" id="${esc(valueId)}">${esc(item?.placeholder || placeholder || '—')}</span></div>`;
   }).join('');
+  for (const item of items) {
+    const state = retained.get(item?.row_id);
+    if (!state) continue;
+    const row = document.getElementById(item.row_id);
+    const value = document.getElementById(item.value_id);
+    row.hidden = state.hidden;
+    value.textContent = state.text;
+    value.title = state.title;
+    value.className = state.className;
+  }
 }
 
 function _renderInfoStatsPanels() {

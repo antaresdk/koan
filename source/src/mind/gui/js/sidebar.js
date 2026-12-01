@@ -82,8 +82,10 @@ function _sidebarChannelIndicator(status, fallback) {
   return _sidebarUiPath(`channels.connection_indicators.${status}`) || fallback;
 }
 
-function _sidebarInlineError(message, style = 'color:var(--red);font-size:13px') {
-  return `<div style="${style}">${esc(_sidebarErrorIcon())} ${esc(message)}</div>`;
+function _sidebarInlineError(message, variant = 'error') {
+  const className = variant === 'muted' ? 'sidebar-notice-muted'
+    : variant === 'muted-body' ? 'sidebar-notice-muted-body' : 'sidebar-notice-error';
+  return `<div class="${className}">${esc(_sidebarErrorIcon())} ${esc(message)}</div>`;
 }
 
 const _resourceTaskLiveState = new Map();
@@ -140,49 +142,189 @@ function _sidebarArmDeleteButton(btn) {
   });
 }
 
-async function updateStatus() {
+// T-1404 (решение владельца Q-033б): ключ хранилища паролей живёт в системном
+// хранилище ОС. Если пришлось откатиться на файл — деградация видна ПОСТОЯННО:
+// строка рисуется на каждом обновлении статуса, пока откат не снят.
+function renderCredentialKeyBadge(state) {
+  if (typeof settingsMgr !== 'undefined' && settingsMgr.updateCredentialKeyState) {
+    settingsMgr.updateCredentialKeyState(state);
+  }
+  const row = document.getElementById('statCredKeyRow');
+  const value = document.getElementById('statCredKey');
+  if (!row || !value) return;
+  const badge = state && state.badge;
+  if (!badge) {
+    row.hidden = true;
+    value.textContent = '—';
+    value.title = '';
+    return;
+  }
+  row.hidden = false;
+  value.className = 'value warn';
+  value.textContent = '⚠ ' + (badge.title || _sidebarUiText(
+    'status.credentials_key_degraded', 'Ключ паролей — в файле'));
+  const parts = [badge.text || '', badge.detail || ''].filter(Boolean);
+  if (state.location) parts.push(state.location);
+  value.title = parts.join('\n');
+}
+
+// Header connection is established by /api/status, not by model/process liveness.
+let _headerConnected = null;
+let _headerMindAlive = null;
+let _headerStreamObserver = null;
+
+function syncHeaderStatus() {
+  const cfg = typeof getUiChromeConfig === 'function' ? getUiChromeConfig('status_indicator') || {} : {};
+  const texts = cfg.texts || {};
+  const label = document.getElementById('statusLabel');
+  const indicator = document.getElementById('statusDot');
+  const responding = _headerConnected === true && typeof streaming !== 'undefined' && streaming;
+  const text = _headerConnected === null ? texts.checking
+    : !_headerConnected ? texts.disconnected
+    : responding ? texts.responding
+    : _headerMindAlive === false ? texts.stopped : texts.connected;
+  if (label && label.textContent !== text) label.textContent = text;
+  if (indicator) {
+    const state = _headerConnected === null ? 'connecting' : _headerConnected ? 'connected' : 'disconnected';
+    indicator.className = 'status-indicator chip-status ' + state;
+    const icon = indicator.querySelector('.status-icon');
+    if (icon && icon.dataset.state !== state) {
+      icon.innerHTML = cfg.icons?.[state] || '';
+      icon.dataset.state = state;
+    }
+    indicator.title = !_headerConnected && _headerConnected !== null
+      ? texts.reconnecting : text;
+    indicator.setAttribute('aria-label', (responding ? texts.responding : text) || '');
+  }
+  const badge = document.getElementById('headerAnswering');
+  if (badge) badge.hidden = !responding;
+  if (!_headerStreamObserver) {
+    const messages = document.getElementById('messages');
+    if (messages) {
+      _headerStreamObserver = new MutationObserver(syncHeaderStatus);
+      _headerStreamObserver.observe(messages, {childList: true, subtree: true, attributes: true, attributeFilter: ['class']});
+    }
+  }
+}
+
+async function setHeaderDeveloperMode(toggle) {
+  const requested = toggle.checked;
+  const restoreFocus = document.activeElement === toggle;
+  const leavingDebug = !requested && window.location.pathname.startsWith('/debug/');
+  toggle.disabled = true;
   try {
-    const r = await fetch('/api/status');
-    const d = await r.json();
+    const response = await fetch('/api/mode_models', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({show_developer_tools: requested}),
+    });
+    if (!response.ok) throw new Error('Не удалось изменить режим разработчика');
+    const result = await response.json();
+    if (!result.ok || result.show_developer_tools !== requested) throw new Error('Режим разработчика не изменён');
+    if (typeof settingsMgr !== 'undefined') settingsMgr.showDeveloperTools = requested;
+    await loadUiManifest();
+    if (leavingDebug) {
+      window.history.replaceState({}, '', '/');
+      if (typeof switchTab === 'function') switchTab('settings');
+    }
+  } catch (error) {
+    toggle.checked = !requested;
+    showToast(getUiChromeConfig('shell')?.developer_error || '', 'error');
+  } finally {
+    toggle.disabled = false;
+    if (restoreFocus && document.activeElement === document.body) {
+      toggle.focus({preventScroll: true});
+    }
+  }
+}
+
+// Each section owns its request generation and last successful snapshot.
+// Late responses cannot replace a newer observation, including its error state.
+const _activityReads = new Map();
+function _activityObject(value) {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+function _activityItems(value) {
+  return Array.isArray(value) && value.every(_activityObject);
+}
+function _activityNumber(value) {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+}
+function _activityCount(value) {
+  return _activityNumber(value) ? value : '—';
+}
+function _activityLoadState(key, state) {
+  const card = document.getElementById('tabInfoSection' + key);
+  const label = document.getElementById('activityState' + key);
+  if (card) {
+    card.dataset.loadState = state;
+    card.setAttribute('aria-busy', String(state === 'loading' || state === 'refreshing'));
+  }
+  if (label) label.textContent = _sidebarUiText('activity.' + state, {
+    loading: 'Загрузка…', refreshing: 'Обновление…', ready: '',
+    stale: 'Не удалось обновить. Показаны прежние данные.',
+    error: 'Данные недоступны. Попробуйте обновить страницу.',
+  }[state]);
+}
+async function _activityRead(key, url, validate, render, onError) {
+  const prior = _activityReads.get(key);
+  const state = {generation: (prior?.generation || 0) + 1, known: prior?.known || false};
+  _activityReads.set(key, state);
+  _activityLoadState(key, state.known ? 'refreshing' : 'loading');
+  try {
+    const response = await fetch(url);
+    if (!response.ok) throw new Error('Unavailable activity section');
+    const data = await response.json();
+    if (_activityReads.get(key) !== state) return;
+    if (!_activityObject(data) || data.success === false || !validate(data)) {
+      throw new Error('Invalid activity section');
+    }
+    render(data);
+    state.known = true;
+    _activityLoadState(key, 'ready');
+  } catch (error) {
+    if (_activityReads.get(key) !== state) return;
+    _activityLoadState(key, state.known ? 'stale' : 'error');
+    if (onError) onError(state.known);
+  }
+}
+async function refreshActivityPage() {
+  const button = document.getElementById('activityRefresh');
+  if (button?.disabled) return;
+  if (button) button.disabled = true;
+  try {
+    await Promise.all([updateActivity(), updateActiveStacks(), updateStatus(),
+      updateTokenStats(), updateReflections(), updateTasks()]);
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+async function updateStatus() {
+  return _activityRead('Status', '/api/status', d => typeof d.alive === 'boolean', d => {
+    _headerConnected = true;
+    _headerMindAlive = d.alive;
+    syncHeaderStatus();
     const baseModel = d.model || '—';
     const workModel = d.work_model || '';
-    if (workModel && workModel !== baseModel) {
-      document.getElementById('statModel').textContent = workModel;
-      document.getElementById('statModel').title = _sidebarUiFmt('status.model_title', 'Чат: {chat}\nФон: {background}{lock}', {
-        chat: baseModel,
-        background: workModel,
-        lock: d.mode_models_locked ? ' 🔒' : '',
-      });
-    } else {
-      document.getElementById('statModel').textContent = baseModel;
-      document.getElementById('statModel').title = '';
-    }
+    document.getElementById('statModel').textContent = workModel || baseModel;
+    document.getElementById('statModel').title = workModel && workModel !== baseModel
+      ? _sidebarUiFmt('status.model_title', 'Чат: {chat}\nФон: {background}{lock}', {
+        chat: baseModel, background: workModel, lock: d.mode_models_locked ? ' 🔒' : '',
+      }) : '';
     document.getElementById('statServer').textContent = d.alive
       ? _sidebarUiText('status.server_online', 'Online')
       : _sidebarUiText('status.server_offline', 'Offline');
     document.getElementById('statServer').className = 'value ' + (d.alive ? 'ok' : 'warn');
-    document.getElementById('statTools').textContent = d.tools_count || '—';
-    document.getElementById('statCats').textContent = d.categories_count || '—';
-    document.getElementById('statPlugins').textContent = d.plugins_count || '—';
-    document.getElementById('statReflect').textContent = d.reflections_active
-      ? (d.reflections_mode || _sidebarUiText('status.reflections_idle', 'idle'))
-      : _sidebarUiText('status.reflections_off', 'off');
-    const dot = document.getElementById('statusDot');
-    dot.className = 'status-indicator' + (d.alive ? '' : ' offline');
-    dot.title = d.alive
-      ? _sidebarUiText('status.alive_title', 'Сознание активно')
-      : _sidebarUiText('status.unavailable_title', 'Сознание недоступно');
-    const label = document.getElementById('statusLabel');
-    if (label) {
-      label.textContent = d.alive
-        ? _sidebarUiText('status.label_online', 'online')
-        : _sidebarUiText('status.label_offline', 'offline');
-    }
-  } catch(e) {
-    document.getElementById('statusDot').className = 'status-indicator offline';
-    const label = document.getElementById('statusLabel');
-    if (label) label.textContent = _sidebarUiText('status.label_offline', 'offline');
-  }
+    document.getElementById('statTools').textContent = _activityCount(d.tools_count);
+    document.getElementById('statCats').textContent = _activityCount(d.categories_count);
+    document.getElementById('statPlugins').textContent = _activityCount(d.plugins_count);
+    document.getElementById('statReflect').textContent = typeof d.reflections_active !== 'boolean' ? '—'
+      : d.reflections_active ? (d.reflections_mode || _sidebarUiText('status.reflections_idle', 'idle'))
+        : _sidebarUiText('status.reflections_off', 'off');
+    renderCredentialKeyBadge(d.credentials_key);
+  }, () => {
+    _headerConnected = false;
+    syncHeaderStatus();
+  });
 }
 
 function _fmtNum(n) {
@@ -192,56 +334,55 @@ function _fmtNum(n) {
 }
 
 async function updateTokenStats() {
-  try {
-    const r = await fetch('/api/token_stats');
-    const d = await r.json();
-    document.getElementById('tokCalls').textContent = d.total_calls || '0';
-    document.getElementById('tokEst').textContent = _fmtNum(d.total_est_tokens || 0);
-    const rep = d.total_rep_tokens || 0;
-    if (rep > 0) {
-      const est = d.total_est_tokens || 1;
-      const ratio = (rep / est * 100).toFixed(0);
-      document.getElementById('tokRep').textContent = _fmtNum(rep);
-      document.getElementById('tokRep').title = _sidebarUiFmt('tokens.ratio_title', '{ratio}% от оценки', {ratio});
-      if (Math.abs(ratio - 100) > 20) {
-        document.getElementById('tokRep').className = 'value warn';
-      } else {
-        document.getElementById('tokRep').className = 'value ok';
+  return _activityRead('Tokens', '/api/token_stats', () => true, d => {
+    document.getElementById('tokCalls').textContent = _activityCount(d.total_calls);
+    document.getElementById('tokEst').textContent = _fmtNum(_activityCount(d.total_est_tokens));
+    const rep = document.getElementById('tokRep');
+    rep.className = 'value';
+    rep.textContent = '—';
+    rep.title = _sidebarUiText('tokens.provider_no_usage', 'Провайдер не сообщает usage');
+    if (_activityNumber(d.total_rep_tokens) && d.total_rep_tokens > 0) {
+      rep.textContent = _fmtNum(d.total_rep_tokens);
+      rep.title = '';
+      if (_activityNumber(d.total_est_tokens) && d.total_est_tokens > 0) {
+        const ratio = (d.total_rep_tokens / d.total_est_tokens * 100).toFixed(0);
+        rep.title = _sidebarUiFmt('tokens.ratio_title', '{ratio}% от оценки', {ratio});
+        rep.className = 'value ' + (Math.abs(ratio - 100) > 20 ? 'warn' : 'ok');
       }
-    } else {
-      document.getElementById('tokRep').textContent = '—';
-      document.getElementById('tokRep').title = _sidebarUiText('tokens.provider_no_usage', 'Провайдер не сообщает usage');
     }
-    document.getElementById('tokCost').textContent = '$' + (d.total_cost_est || 0).toFixed(4);
-    const hourTokens = d.last_hour_tokens || 0;
-    const hourCost = d.last_hour_cost || 0;
-    document.getElementById('tokHour').textContent = `${_fmtNum(hourTokens)} / $${hourCost.toFixed(4)}`;
-    document.getElementById('tokHour').title = _sidebarUiFmt('tokens.last_hour_calls_title', '{count} вызовов за час', {count: d.last_hour_calls || 0});
-  } catch(e) { console.warn('updateTokenStats failed', e); }
+    const money = value => _activityNumber(value) ? '$' + value.toFixed(4) : '—';
+    document.getElementById('tokCost').textContent = money(d.total_cost_est);
+    document.getElementById('tokHour').textContent = `${_fmtNum(_activityCount(d.last_hour_tokens))} / ${money(d.last_hour_cost)}`;
+    document.getElementById('tokHour').title = _sidebarUiFmt('tokens.last_hour_calls_title', '{count} вызовов за час', {count: _activityCount(d.last_hour_calls)});
+  });
 }
 
 async function updateReflections() {
-  try {
-    const r = await fetch('/api/reflections');
-    const d = await r.json();
-    const panel = document.getElementById('reflPanel');
-    const items = d.entries || d.reflections || [];
-    document.getElementById('reflCount').textContent = items.length;
+  const panel = document.getElementById('reflPanel');
+  const count = document.getElementById('reflCount');
+  if (!panel || !count) return;
+  return _activityRead('Reflections', '/api/reflections', d => d.success === true && _activityItems(d.items), d => {
+    const items = d.items;
+    count.textContent = items.length;
     if (!items.length) {
-      panel.innerHTML = `<div style="color:var(--text-faint);font-size:13px">${esc(_sidebarUiText('reflections.empty', 'Пока нет размышлений'))}</div>`;
+      panel.innerHTML = `<div class="activity-empty">${esc(_sidebarUiText('reflections.empty', 'Пока нет размышлений'))}</div>`;
       return;
     }
     panel.innerHTML = items.slice(0, 8).map(item => `
       <div class="item-card">
-        <div class="item-title">${esc((item.title || item.description || '').substring(0,80))}</div>
+        <div class="item-title">${esc(String(item.title || '').substring(0,80))}</div>
         <div class="item-meta">
-          ${item.category ? `<span class="item-category">${item.category}</span>` : ''}
-          ${item.quality ? `<span class="item-category">${item.quality}</span>` : ''}
-          #${item.id || '?'}
+          ${item.category ? `<span class="item-category">${esc(String(item.category))}</span>` : ''}
+          ${item.quality ? `<span class="item-category">${esc(String(item.quality))}</span>` : ''}
+          #${esc(String(item.id ?? '?'))}
         </div>
       </div>
     `).join('');
-  } catch(e) { console.warn('updateReflections failed', e); }
+  }, known => {
+    if (known) return;
+    count.textContent = '—';
+    panel.innerHTML = `<div role="status">${esc(_sidebarUiText('reflections.unavailable', 'Не удалось загрузить размышления'))}</div>`;
+  });
 }
 
 function _renderTaskCard(t) {
@@ -383,10 +524,8 @@ async function quickDeleteTask(id, btn) {
 }
 
 async function updateTasks() {
-  try {
-    const r = await fetch('/api/tasks');
-    const d = await r.json();
-    const tasks = d.tasks || [];
+  return _activityRead('Tasks', '/api/tasks', d => _activityItems(d.tasks), d => {
+    const tasks = d.tasks;
     const panel = document.getElementById('taskPanel');
 
     // Split into active and completed
@@ -405,7 +544,7 @@ async function updateTasks() {
       : `${active.length}`;
 
     if (!tasks.length) {
-      panel.innerHTML = `<div style="color:var(--text-faint);font-size:13px">${esc(_sidebarMessage('no_tasks', 'Нет задач'))}</div>`;
+      panel.innerHTML = `<div class="activity-empty">${esc(_sidebarMessage('no_tasks', 'Нет задач'))}</div>`;
       return;
     }
 
@@ -431,80 +570,66 @@ async function updateTasks() {
     }
 
     panel.innerHTML = html;
-  } catch(e) { console.warn('updateTasks failed', e); }
+  });
 }
 
 async function updateActivity() {
-  try {
-    const r = await fetch('/api/activity');
-    const d = await r.json();
-
-    // Balance badge
+  return _activityRead('Activity', '/api/activity', d => _activityItems(d.in_progress_tasks)
+    && typeof d.reflections_busy === 'boolean', d => {
     const bb = document.getElementById('balanceBadge');
-    const bl = d.balance_level || 'light';
-    const tp = d.total_pending || 0;
-    bb.className = 'balance-badge ' + bl;
-    bb.textContent = tp > 0 ? `${_sidebarBalanceLabel(bl, bl)} (${tp})` : '';
-
-    // Mode bar
-    updateModeBar(d.reflections_mode, d.reflections_busy || (d.in_progress_tasks || []).length > 0);
-
-    // Active process — compact: just mode icon + short title (≤50 chars)
-    const processPanel = document.getElementById('activeProcessPanel');
-    if (processPanel) {
-      const inProgress = d.in_progress_tasks || [];
-      let phtml = '';
-      if (inProgress.length) {
-        const activityIcon = _sidebarActivityIcon('in_progress', _sidebarStatusIcon('in_progress', '🔄'));
-        phtml += inProgress.map(t => {
-          const short = (t.title || '').length > 50 ? t.title.substring(0, 47) + '…' : (t.title || '');
-          return `<div class="act-brief">${esc(activityIcon)} ${esc(short)}</div>`;
-        }).join('');
-      }
-      processPanel.innerHTML = phtml;
-    }
-  } catch(e) { console.warn('updateActivity failed', e); }
+    const bl = typeof d.balance_level === 'string' ? d.balance_level : '';
+    const tp = _activityCount(d.total_pending);
+    bb.className = 'balance-badge';
+    if (['light', 'medium', 'heavy', 'critical'].includes(bl)) bb.classList.add(bl);
+    bb.textContent = typeof tp === 'number' && tp > 0 ? `${_sidebarBalanceLabel(bl, bl)} (${tp})` : '';
+    updateModeBar(d.reflections_mode, d.reflections_busy || d.in_progress_tasks.length > 0);
+    const panel = document.getElementById('activeProcessPanel');
+    if (!panel) return;
+    const icon = _sidebarActivityIcon('in_progress', _sidebarStatusIcon('in_progress', '🔄'));
+    panel.innerHTML = d.in_progress_tasks.map(t =>
+      `<div class="act-brief">${esc(icon)} ${esc(String(t.title || ''))}</div>`
+    ).join('') || `<p class="activity-empty">${esc(_sidebarUiText('activity.no_running_tasks', 'Нет выполняемых задач'))}</p>`;
+  });
 }
 
 async function updateActiveStacks() {
-  try {
-    const r = await fetch('/api/stacks');
-    const d = await r.json();
+  return _activityRead('ActiveStacks', '/api/stacks', d => _activityObject(d.stacks)
+    && Object.values(d.stacks).every(_activityObject), d => {
     const panel = document.getElementById('activeStacksPanel');
-    if (!panel || !d.stacks) return;
+    if (!panel) return;
     const stacks = d.stacks;
-    const order = d.queue_order || Object.keys(stacks);
+    const order = Array.isArray(d.queue_order) ? d.queue_order : Object.keys(stacks);
     const allModes = [...new Set([...order, ...Object.keys(stacks)])];
     let html = '';
     const strategy = d.current_strategy || {};
     const counters = d.research_counters || {};
     if (strategy.focus_mode) {
-      html += `<div class="stack-mini-row" style="border-bottom:1px solid var(--border);margin-bottom:6px;padding-bottom:6px">
+      html += `<div class="stack-mini-row activity-stack-focus">
         <span>${esc(_sidebarUiText('stacks.focus_icon', '🧠'))}</span>
         <span class="stack-mini-title">${esc(strategy.focus_mode)}</span>
-        <span class="mgr-badge normal">${esc(_sidebarUiFmt('stacks.topics_badge', '{count} тем', {count: (strategy.reflection_topics || []).length}))}</span>
+        <span class="chip-mono is-active">${esc(_sidebarUiFmt('stacks.topics_badge', '{count} тем', {count: Array.isArray(strategy.reflection_topics) ? strategy.reflection_topics.length : '—'}))}</span>
       </div>`;
     }
     for (const mode of allModes) {
-      const s = stacks[mode];
-      if (!s || !s.enabled) continue;
-      const pending = s.pending || 0;
-      const pendingBadge = pending > 0 ? `<span class="mgr-badge pending">${pending}</span>` : '<span style="color:var(--text-faint);font-size:11px">0</span>';
+      const stack = stacks[mode];
+      if (!stack || !stack.enabled) continue;
+      const pending = _activityCount(stack.pending);
+      const badge = typeof pending === 'number' && pending > 0 ? 'chip-entity yellow' : 'activity-stack-count';
       html += `<div class="stack-mini-row">
-        <span>${s.icon||_sidebarDefaultIcon('collection', '📦')}</span>
-        <span class="stack-mini-title">${esc(s.title||mode)}</span>
-        ${pendingBadge}
+        <span>${esc(stack.icon || _sidebarDefaultIcon('collection', '📦'))}</span>
+        <span class="stack-mini-title">${esc(stack.title || mode)}</span>
+        <span class="${badge}">${pending}</span>
       </div>`;
     }
-    if (counters.resource_profiles || counters.resource_observations) {
-      html += `<div class="stack-mini-row" style="margin-top:6px;color:var(--text-dim)">
+    if (_activityNumber(counters.resource_profiles) || _activityNumber(counters.resource_observations)) {
+      html += `<div class="stack-mini-row activity-stack-resources">
         <span>${esc(_sidebarUiText('stacks.profiles_icon', '🧭'))}</span>
-        <span class="stack-mini-title">${_sidebarUiText('stacks.profiles_observations', 'Профили/наблюдения')}</span>
-        <span style="font-size:11px">${counters.resource_profiles||0}/${counters.resource_observations||0}</span>
+        <span class="stack-mini-title">${esc(_sidebarUiText('stacks.profiles_observations', 'Профили/наблюдения'))}</span>
+        <span class="activity-stack-count">${_activityCount(counters.resource_profiles)}/${_activityCount(counters.resource_observations)}</span>
       </div>`;
     }
-    panel.innerHTML = html || `<div style="color:var(--text-faint);font-size:12px">${_sidebarUiText('stacks.none', 'Нет стеков')}</div>`;
-  } catch(e) { console.warn('updateActiveStacks failed', e); }
+    panel.innerHTML = html || `<div class="activity-empty">${esc(_sidebarUiText('stacks.none', 'Нет стеков'))}</div>`;
+  });
 }
 
 // ═══════════════════════════════════════════════════
@@ -533,7 +658,7 @@ const insightMgr = {
   render() {
     const list = document.getElementById('insightMgrList');
     if (!this.data || !this.data.length) {
-      list.innerHTML = `<div class="mgr-empty" style="padding:12px;color:var(--text-faint);font-size:13px">${_sidebarUiText('insights.empty', 'Инсайтов пока нет')}</div>`;
+      list.innerHTML = `<div class="mgr-empty">${esc(_sidebarUiText('insights.empty', 'Инсайтов пока нет'))}</div>`;
       return;
     }
     // Show newest first
@@ -545,13 +670,13 @@ const insightMgr = {
       const time = it.time || '';
       const ref = it.extra && it.extra.context_ref ? it.extra.context_ref : '';
       const impClass = importance === 'important' ? 'imp-high' : (importance === 'minor' ? 'imp-low' : '');
-      return `<div class="item-card insight-card ${impClass}">
-        <div class="item-title" style="font-size:13px">${text}</div>
-        <div class="item-meta">
-          ${cat ? `<span class="item-category">${esc(cat)}</span>` : ''}
-          ${importance ? `<span class="item-category ${impClass}">${importance}</span>` : ''}
-          ${ref ? `<span style="color:var(--text-faint);font-size:11px">📎 ${esc(ref)}</span>` : ''}
-          <span style="color:var(--text-faint);font-size:11px;margin-left:auto">${esc(time)}</span>
+      return `<div class="mgr-row insight-card ${impClass}">
+        <div class="mgr-title insight-text item-title">${text}</div>
+        <div class="mgr-meta insight-meta">
+          ${cat ? `<span class="chip-status mgr-chip">${esc(cat)}</span>` : ''}
+          ${importance ? `<span class="chip-status mgr-chip ${_mgrChipKind(importance)}">${esc(importance)}</span>` : ''}
+          ${ref ? `<span class="mgr-date insight-ref">${esc(ref)}</span>` : ''}
+          <span class="mgr-date insight-time">${esc(time)}</span>
         </div>
       </div>`;
     }).join('');
@@ -560,6 +685,7 @@ const insightMgr = {
 
 const personMgr = {
   items: [],
+  selectedId: null,
 
   _params() {
     const params = new URLSearchParams();
@@ -578,7 +704,7 @@ const personMgr = {
     const select = document.getElementById('personAreaFilter');
     if (!select) return;
     const current = select.value;
-    const options = ['<option value="">Все area</option>'].concat((areas || []).map((area) => (
+    const options = [`<option value="">${esc(_personUiText('all_areas', 'Все области'))}</option>`].concat((areas || []).map((area) => (
       `<option value="${esc(area)}">${esc(area)}</option>`
     )));
     select.innerHTML = options.join('');
@@ -608,33 +734,56 @@ const personMgr = {
     const list = document.getElementById('personMgrList');
     if (!list) return;
     if (!this.items.length) {
-      list.innerHTML = `<div class="mgr-empty" style="padding:12px;color:var(--text-faint);font-size:13px">Нет confirmed persons</div>`;
+      list.innerHTML = `<div class="mgr-empty person-list-empty">${esc(_personUiText('empty', 'Нет подтверждённых людей'))}</div>`;
       return;
     }
     list.innerHTML = this.items.map((item) => {
-      const area = item.primary_area ? `<span class="mgr-badge normal">${esc(item.primary_area)}</span>` : '';
-      const lastContact = item.last_contact ? `<span style="font-size:11px;color:var(--text-faint)">${esc(item.last_contact)}</span>` : '';
-      const actions = ['Confirm', 'Split', 'Merge', 'Archive'].map((label) => (
-        `<button class="btn" type="button" disabled title="locked">🔒 ${esc(label)}</button>`
-      )).join('');
-      return `<div class="item-card" onclick="personMgr.open(${Number(item.id)})">
-        <div class="item-title">${esc(item.display_name || `person#${item.id}`)}</div>
-        <div class="item-meta">
-          <span class="mgr-badge done">${esc((item.identity_confidence || 0).toFixed(2))}</span>
-          <span class="mgr-badge important">imp ${(item.importance_score || 0).toFixed(2)}</span>
-          ${area}
-          ${lastContact}
-        </div>
-        ${item.summary_short ? `<div class="task-desc">${esc(item.summary_short)}</div>` : ''}
-        ${item.summary_medium ? `<div class="task-desc">${esc(item.summary_medium)}</div>` : ''}
-        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px" onclick="event.stopPropagation()">${actions}</div>
-      </div>`;
+      const area = _personText(item.primary_area);
+      const lastContact = _personTimestamp(item.last_contact)?.full || '';
+      const metricLabels = [];
+      const metrics = ['identity_confidence', 'importance_score'].map(key => {
+        const value = _personScore(item[key]);
+        if (!value) return '';
+        const label = `${_personUiText('fields.'+key, key)}: ${value}`;
+        metricLabels.push(label);
+        return `<span class="chip-mono is-active" title="${esc(label)}">${esc(value)}</span>`;
+      }).join('');
+      const id = Number(item.id);
+      const validId = Number.isSafeInteger(id) && id > 0 && (typeof item.id === 'number' || typeof item.id === 'string');
+      const name = _personText(item.display_name) || `${_personUiText('person', 'Человек')}${validId ? ' №'+id : ''}`;
+      const initial = Array.from(name.trim())[0] || '';
+      const avatar = /^[\p{L}\p{N}]$/u.test(initial) ? initial.toLocaleUpperCase() : '·';
+      const subtitle = [lastContact, area].filter(Boolean).join(' · ') || _personText(item.summary_short);
+      const active = validId && id === this.selectedId;
+      const accessibleLabel = [name, subtitle, ...metricLabels].filter(Boolean).join('; ');
+      return `<button class="item-card person-row${active ? ' active' : ''}" type="button"
+          data-person-id="${validId ? id : ''}" aria-label="${esc(accessibleLabel)}"
+          ${active ? 'aria-current="page"' : ''} ${validId ? '' : 'disabled'}>
+        <span class="person-avatar" aria-hidden="true">${esc(avatar)}</span>
+        <span class="person-row-copy"><span class="item-title">${esc(name)}</span>
+          ${subtitle ? `<span class="item-meta" title="${esc(subtitle)}">${esc(subtitle)}</span>` : ''}</span>
+        ${metrics ? `<span class="person-row-metrics" aria-hidden="true">${metrics}</span>` : ''}
+      </button>`;
     }).join('');
+    list.querySelectorAll('button[data-person-id]:not(:disabled)').forEach(row => {
+      row.onclick = () => this.open(Number(row.dataset.personId));
+    });
+  },
+
+  select(id) {
+    this.selectedId = id !== null && Number.isSafeInteger(Number(id)) && Number(id) > 0 ? Number(id) : null;
+    document.querySelectorAll('#personMgrList [data-person-id]').forEach(row => {
+      const active = this.selectedId !== null && Number(row.dataset.personId) === this.selectedId;
+      row.classList.toggle('active', active);
+      if (active) row.setAttribute('aria-current', 'page');
+      else row.removeAttribute('aria-current');
+    });
   },
 
   open(id) {
+    if (!Number.isSafeInteger(id) || id <= 0) return;
     if (typeof entityMgr !== 'undefined') {
-      entityMgr.openEntity('person_profile', id);
+      return entityMgr.openEntity('person_profile', id);
     }
   },
 };
@@ -704,16 +853,16 @@ const satMgr = {
 
       if (status) {
         const updateButton = this._canCheckUpdate()
-          ? `<button class="btn" id="satSidebarUpdateBtn" onclick="satMgr.checkForUpdates()" style="font-size:11px">${_sidebarUiText('satellites.update_button', 'Проверить апдейт')}</button>`
+          ? `<button class="sat-text-mono btn" id="satSidebarUpdateBtn" onclick="satMgr.checkForUpdates()">${_sidebarUiText('satellites.update_button', 'Проверить апдейт')}</button>`
           : '';
         if (!configured) {
           status.innerHTML = `<div class="sat-status-bar not-configured">
             <span class="sat-status-dot"></span>
             <span>${_sidebarUiText('satellites.relay_not_configured', 'Relay не настроен')}</span>
-            <button class="btn" onclick="satMgr.showSetupModal('login')" style="margin-left:auto;font-size:11px">${_sidebarUiText('satellites.login_button', 'Войти')}</button>
-            <button class="btn primary" onclick="satMgr.showSetupModal('register')" style="font-size:11px">${_sidebarUiText('satellites.register_button', 'Регистрация')}</button>
+            <button class="sat-relay-action btn" onclick="satMgr.showSetupModal('login')">${_sidebarUiText('satellites.login_button', 'Войти')}</button>
+            <button class="btn btn-primary btn-2xs" onclick="satMgr.showSetupModal('register')">${_sidebarUiText('satellites.register_button', 'Регистрация')}</button>
           </div>
-          ${updateButton ? `<div style="display:flex;justify-content:flex-end;margin-top:6px">${updateButton}</div>` : ''}`;
+          ${updateButton ? `<div class="sat-update-actions">${updateButton}</div>` : ''}`;
           if (list) list.innerHTML = '';
           document.getElementById('satCount').textContent = '0';
           return;
@@ -725,10 +874,10 @@ const satMgr = {
           <span class="sat-status-dot"></span>
           <span>${_sidebarUiFmt('satellites.relay_status', 'Relay {status}', {status: relayState})}</span>
           ${!this.relayConnected
-            ? `<button class="btn" onclick="satMgr.connect()" style="margin-left:auto;font-size:11px">${_sidebarUiText('satellites.connect_button', 'Подключить')}</button>`
-            : `<button class="btn" onclick="satMgr.disconnect()" style="margin-left:auto;font-size:11px">${_sidebarUiText('satellites.disconnect_button', 'Отключить')}</button>`}
+            ? `<button class="sat-relay-action btn" onclick="satMgr.connect()">${_sidebarUiText('satellites.connect_button', 'Подключить')}</button>`
+            : `<button class="sat-relay-action btn" onclick="satMgr.disconnect()">${_sidebarUiText('satellites.disconnect_button', 'Отключить')}</button>`}
         </div>
-        ${updateButton ? `<div style="display:flex;justify-content:flex-end;margin-top:6px">${updateButton}</div>` : ''}`;
+        ${updateButton ? `<div class="sat-update-actions">${updateButton}</div>` : ''}`;
       }
 
       // Get devices list
@@ -754,9 +903,9 @@ const satMgr = {
   render() {
     const list = document.getElementById('satMgrList');
     if (!this.devices || !this.devices.length) {
-      list.innerHTML = `<div class="mgr-empty" style="padding:16px;text-align:center">
-        <div style="color:var(--text-faint);font-size:13px;margin-bottom:10px">${_sidebarUiText('satellites.empty_devices', 'Нет подключённых устройств')}</div>
-        <button class="btn primary" onclick="satMgr.showPairModal()" style="font-size:12px">${_sidebarUiText('satellites.connect_device_button', 'Подключить устройство')}</button>
+      list.innerHTML = `<div class="sat-empty mgr-empty">
+        <div class="sat-empty-message">${_sidebarUiText('satellites.empty_devices', 'Нет подключённых устройств')}</div>
+        <button class="btn btn-primary btn-sm" onclick="satMgr.showPairModal()">${_sidebarUiText('satellites.connect_device_button', 'Подключить устройство')}</button>
       </div>`;
       return;
     }
@@ -764,24 +913,29 @@ const satMgr = {
     const primary = this.devices.find(d => d.device_type === 'primary');
     const satellites = this.devices.filter(d => d.device_type !== 'primary');
 
+    const statusLabel = value => {
+      const state = value === 'online' || value === 'offline' ? value : 'unknown';
+      const fallback = {online: 'На связи', offline: 'Не в сети', unknown: 'Статус неизвестен'};
+      return esc(_sidebarUiText('satellites.device_status_' + state, fallback[state]));
+    };
     let html = '';
 
     // Primary device — prominent card at the top
     if (primary) {
-      const pStatus = primary.status || 'offline';
+      const pStatus = primary.status;
       const pStatusClass = pStatus === 'online' ? 'online' : 'offline';
-      const pDid = (primary.device_id || primary.id || '').slice(0, 8);
+      const pDid = String(primary.device_id || primary.id || '').slice(0, 8);
       const _isDesktop = !_currentUiProfile || _currentUiProfile === 'desktop';
-      html += `<div class="sat-section-label">${_sidebarUiText('satellites.primary_section', 'Primary')}</div>
+      html += `<div class="sat-section-label">${_sidebarUiText('satellites.primary_section', 'Главное устройство')}</div>
         <div class="item-card sat-device-card sat-primary-card">
-          <div style="display:flex;align-items:center;gap:8px">
-            <span style="font-size:18px">💻</span>
-            <div style="flex:1;min-width:0">
-              <div class="item-title" style="font-size:13px">${esc(primary.name || _sidebarUiText('satellites.primary_name', 'Primary'))} ${_isDesktop ? `<span class="sat-you-badge">${_sidebarUiText('satellites.this_device_badge', 'это устройство')}</span>` : ''}</div>
+          <div class="sat-device-row">
+            <span class="sat-primary-icon">💻</span>
+            <div class="sat-device-main">
+              <div class="sat-device-title item-title">${esc(primary.name || _sidebarUiText('satellites.primary_name', 'Основное устройство'))} ${_isDesktop ? `<span class="sat-you-badge">${_sidebarUiText('satellites.this_device_badge', 'это устройство')}</span>` : ''}</div>
               <div class="item-meta">
                 <span class="sat-device-status ${pStatusClass}"></span>
-                <span style="font-size:11px;color:var(--text-faint)">${pStatus}</span>
-                <span style="font-size:10px;color:var(--text-faint);margin-left:auto">${pDid}…</span>
+                <span class="sat-meta">${statusLabel(pStatus)}</span>
+                <span class="sat-device-id">${esc(pDid)}…</span>
               </div>
             </div>
           </div>
@@ -790,37 +944,39 @@ const satMgr = {
 
     // Satellites section
     if (satellites.length) {
-      html += `<div class="sat-section-label" style="margin-top:8px">${_sidebarUiText('satellites.satellites_section', 'Сателлиты')} <span class="count">${satellites.length}</span></div>`;
+      html += `<div class="sat-secondary-heading sat-section-label">${_sidebarUiText('satellites.satellites_section', 'Сателлиты')} <span class="count">${satellites.length}</span></div>`;
       html += satellites.map(d => {
         const name = esc(d.name || '?');
-        const status = d.status || 'offline';
+        const status = d.status;
         const paired = d.is_paired;
-        const did = (d.device_id || d.id || '').slice(0, 8);
+        const did = String(d.device_id || d.id || '').slice(0, 8);
         const statusClass = status === 'online' ? 'online' : 'offline';
         const pairState = typeof getUiPairStateConfig === 'function'
           ? (getUiPairStateConfig(paired ? 'paired' : 'unpaired') || {})
           : {};
-        const pairBadge = `<span class="mgr-badge ${pairState.badge_class || (paired ? 'done' : 'pending')}" style="font-size:10px">${esc(pairState.label || (paired ? 'paired' : 'unpaired'))}</span>`;
+        const pairLabel = _uiLabel({title_i18n: pairState.label_i18n,
+          title: paired ? 'Сопряжено' : 'Не сопряжено'});
+        const pairBadge = `<span class="sat-text-mono sat-pair-state chip-entity ${paired ? 'neutral' : 'yellow'}">${esc(pairLabel)}</span>`;
 
         return `<div class="item-card sat-device-card">
-          <div style="display:flex;align-items:center;gap:8px">
-            <span style="font-size:16px">📡</span>
-            <div style="flex:1;min-width:0">
-              <div class="item-title" style="font-size:13px">${name}</div>
+          <div class="sat-device-row">
+            <span class="sat-device-icon">📡</span>
+            <div class="sat-device-main">
+              <div class="sat-device-title item-title">${name}</div>
               <div class="item-meta">
                 <span class="sat-device-status ${statusClass}"></span>
-                <span style="font-size:11px;color:var(--text-faint)">${status}</span>
+                <span class="sat-meta">${statusLabel(status)}</span>
                 ${pairBadge}
-                <span style="font-size:10px;color:var(--text-faint);margin-left:auto">${did}…</span>
+                <span class="sat-device-id">${esc(did)}…</span>
               </div>
             </div>
           </div>
         </div>`;
       }).join('');
     } else {
-      html += `<div class="mgr-empty" style="padding:12px;text-align:center">
-        <div style="color:var(--text-faint);font-size:12px;margin-bottom:8px">${_sidebarUiText('satellites.no_satellites', 'Нет сателлитов')}</div>
-        <button class="btn primary" onclick="satMgr.showPairModal()" style="font-size:11px">${_sidebarUiText('satellites.connect_short_button', 'Подключить')}</button>
+      html += `<div class="sat-empty-secondary mgr-empty">
+        <div class="sat-empty-secondary-message">${_sidebarUiText('satellites.no_satellites', 'Нет сателлитов')}</div>
+        <button class="btn btn-primary btn-2xs" onclick="satMgr.showPairModal()">${_sidebarUiText('satellites.connect_short_button', 'Подключить')}</button>
       </div>`;
     }
 
@@ -863,12 +1019,12 @@ const satMgr = {
     // Step 1: Generate pairing code
     const m = document.createElement('div');
     m.className = 'mgr-modal';
-    m.innerHTML = `<div class="modal-body" style="text-align:center">
+    m.innerHTML = `<div class="sat-pair-modal modal-body">
       <h3>${_sidebarUiText('satellites.pair_modal_title', 'Подключение устройства')}</h3>
       <div id="_pairContent">
         <div class="mgr-loading"><span class="mgr-spinner"></span> ${_sidebarUiText('satellites.generating_code', 'Генерация кода...')}</div>
       </div>
-      <div class="modal-actions" style="justify-content:center">
+      <div class="sat-centered-actions modal-actions">
         <button class="btn" onclick="this.closest('.mgr-modal').remove()">${_sidebarUiText('satellites.close_button', 'Закрыть')}</button>
       </div>
     </div>`;
@@ -903,14 +1059,14 @@ const satMgr = {
       }
 
       content.innerHTML = `
-        <div style="margin:16px 0">
-          <div style="font-size:11px;color:var(--text-dim);text-transform:uppercase;letter-spacing:1px;margin-bottom:8px">${_sidebarUiText('satellites.pairing_code_label', 'Код пейринга')}</div>
+        <div class="sat-pair-content">
+          <div class="sat-pair-label">${_sidebarUiText('satellites.pairing_code_label', 'Код пейринга')}</div>
           <div class="sat-pair-code">${esc(code)}</div>
-          <div style="font-size:11px;color:var(--text-faint);margin-top:8px">${_sidebarUiFmt('satellites.expires_minutes', 'Действует {minutes} мин', {minutes: Math.floor(expires / 60)})}</div>
+          <div class="sat-pair-expiry">${_sidebarUiFmt('satellites.expires_minutes', 'Действует {minutes} мин', {minutes: Math.floor(expires / 60)})}</div>
         </div>
-        <div style="font-size:12px;color:var(--text-dim);line-height:1.5">
+        <div class="sat-pair-instruction">
           ${_sidebarUiText('satellites.pair_instruction', 'Введите этот код на устройстве-сателлите')}<br>
-          <code style="font-size:11px;color:var(--text-faint)">python satellite.py pair ${esc(code)}</code>
+          <code class="sat-meta">python satellite.py pair ${esc(code)}</code>
         </div>
       `;
     } catch(e) {
@@ -924,13 +1080,16 @@ const satMgr = {
     m.className = 'mgr-modal';
     m.innerHTML = `<div class="modal-body">
       <h3>${_sidebarUiText('satellites.setup_modal_title', 'Аккаунт Relay')}</h3>
-      <div class="relay-auth-tabs" style="display:flex;gap:6px;margin-bottom:12px">
-        <button class="btn ${initialMode === 'login' ? 'primary' : ''}" type="button" data-relay-mode="login">${_sidebarUiText('satellites.login_button', 'Войти')}</button>
-        <button class="btn ${initialMode === 'register' ? 'primary' : ''}" type="button" data-relay-mode="register">${_sidebarUiText('satellites.register_button', 'Регистрация')}</button>
+      <div class="sat-auth-tabs relay-auth-tabs">
+        <button class="btn ${initialMode === 'login' ? 'btn-primary' : 'btn-secondary'}" type="button" data-relay-mode="login">${_sidebarUiText('satellites.login_button', 'Войти')}</button>
+        <button class="btn ${initialMode === 'register' ? 'btn-primary' : 'btn-secondary'}" type="button" data-relay-mode="register">${_sidebarUiText('satellites.register_button', 'Регистрация')}</button>
       </div>
       <label>${_sidebarUiText('satellites.relay_url_label', 'Relay URL')}</label>
       <input id="_relayUrl" type="text" value="${esc(_sidebarUiText('satellites.relay_url_value', ''))}" placeholder="${esc(_sidebarUiText('satellites.relay_url_placeholder', 'https://relay.example.com'))}">
-      <div id="_relayRegisterFields" style="display:${initialMode === 'register' ? 'block' : 'none'}">
+      <label>${_sidebarUiText('satellites.relay_tls_sha256_label', 'Отпечаток сертификата SHA-256 (необязательно)')}</label>
+      <input id="_relayTlsSha256" type="text" autocomplete="off" spellcheck="false" placeholder="${esc(_sidebarUiText('satellites.relay_tls_sha256_placeholder', 'AB:CD:…'))}">
+      <div class="sat-tls-hint form-hint">${_sidebarUiText('satellites.relay_tls_sha256_hint', 'Нужен, только если у Relay собственный сертификат. Отпечаток знает администратор Relay.')}</div>
+      <div id="_relayRegisterFields" class="sat-register-fields">
         <label>${_sidebarUiText('satellites.display_name_label', 'Имя владельца')}</label>
         <input id="_relayDisplayName" type="text" placeholder="${esc(_sidebarUiText('satellites.display_name_placeholder', 'Ваше имя'))}">
       </div>
@@ -942,7 +1101,7 @@ const satMgr = {
       <input id="_relayDeviceName" type="text" value="${esc(_sidebarUiText('satellites.device_name_value', 'Koan Primary'))}">
       <div class="modal-actions">
         <button class="btn" onclick="this.closest('.mgr-modal').remove()">${_sidebarUiText('satellites.cancel_button', 'Отмена')}</button>
-        <button class="btn primary" id="_setupSave">${_sidebarUiText('satellites.setup_connect_button', 'Подключить')}</button>
+        <button class="btn btn-primary" id="_setupSave">${_sidebarUiText('satellites.setup_connect_button', 'Подключить')}</button>
       </div>
     </div>`;
     m.addEventListener('click', e => { if (e.target === m) m.remove(); });
@@ -952,7 +1111,10 @@ const satMgr = {
     const setMode = (nextMode) => {
       m.dataset.relayMode = nextMode === 'register' ? 'register' : 'login';
       m.querySelectorAll('[data-relay-mode]').forEach((btn) => {
-        btn.classList.toggle('primary', btn.dataset.relayMode === m.dataset.relayMode);
+        const selected = btn.dataset.relayMode === m.dataset.relayMode;
+        btn.classList.toggle('btn-primary', selected);
+        btn.classList.toggle('btn-secondary', !selected);
+        btn.setAttribute('aria-pressed', String(selected));
       });
       const registerFields = m.querySelector('#_relayRegisterFields');
       if (registerFields) registerFields.style.display = m.dataset.relayMode === 'register' ? 'block' : 'none';
@@ -970,6 +1132,7 @@ const satMgr = {
 
     m.querySelector('#_setupSave').onclick = async () => {
       const url = m.querySelector('#_relayUrl').value.trim();
+      const tlsSha256 = m.querySelector('#_relayTlsSha256')?.value.trim() || '';
       const email = m.querySelector('#_relayEmail').value.trim();
       const pass = m.querySelector('#_relayPass').value;
       const authMode = m.dataset.relayMode === 'register' ? 'register' : 'login';
@@ -980,15 +1143,13 @@ const satMgr = {
       btn.textContent = _sidebarUiText('satellites.setup_connect_loading', 'Подключение...');
       btn.disabled = true;
       try {
-        const r = await fetch('/api/tool_call', {
+        // Пароль идёт отдельным маршрутом формы мимо диспетчера инструментов
+        // (ARCH-1092, «Вход пароля Relay»): ни журнала, ни ленты, ни SSE.
+        const r = await fetch('/api/relay/setup', {
           method: 'POST', headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({
-            tool: 'plugin:relay_connect',
-            args: {action: 'setup', auth_mode: authMode, relay_url: url, email, password: pass, display_name: displayName, device_name: deviceName}
-          })
+          body: JSON.stringify({auth_mode: authMode, relay_url: url, email, password: pass, display_name: displayName, device_name: deviceName, relay_tls_sha256: tlsSha256})
         });
-        const d = await r.json();
-        const res = d.ok ? (typeof d.result === 'string' ? JSON.parse(d.result) : d.result) : null;
+        const res = await r.json().catch(() => null);
         if (res && res.success) {
           showToast(_sidebarUiText('satellites.setup_success', 'Relay настроен!'), 'success');
           m.remove();
@@ -1018,30 +1179,38 @@ async function loadToolCategories() {
     const cats = d.categories || [];
     let totalTools = 0;
     const panel = document.getElementById('toolsPanel');
-    panel.innerHTML = cats.map(cat => {
+    panel.innerHTML = cats.map((cat, index) => {
       totalTools += cat.tools_count || 0;
       const tools = cat.tools || [];
-      const uid = 'cat_' + cat.category;
-      return `<div class="cat-group">
-        <div class="cat-header" onclick="toggleCat('${uid}')">
-          <span class="cat-icon">${cat.icon || _sidebarDefaultIcon('collection', '📦')}</span>
+      const uid = 'cat_' + index;
+      return `<div class="mgr-row cat-group">
+        <button type="button" class="btn btn-ghost cat-header" aria-expanded="false" aria-controls="${uid}_tools" onclick="toggleCat('${uid}')">
+          ${cat.icon ? `<span class="cat-icon" aria-hidden="true">${esc(cat.icon)}</span>` : ''}
           <span class="cat-name">${esc(cat.title || cat.category)}</span>
-          <span class="cat-count">${cat.tools_count}</span>
+          <span class="chip-status mgr-chip">${esc(String(cat.tools_count ?? '—'))}</span>
           <span class="cat-arrow" id="${uid}_arrow">${esc(_sidebarCommonIcon('expand_collapsed', '▸'))}</span>
-        </div>
+        </button>
         <div class="cat-tools" id="${uid}_tools">
-          ${tools.map(t => `<div class="tool-name">${esc(t)}</div>`).join('')}
+          ${tools.map(t => `<button type="button" class="tool-name" data-tool="${esc(t)}" title="${esc((typeof _toolCardText === 'function' && _toolCardText().open) || '')}">${esc(t)}</button>`).join('')}
         </div>
       </div>`;
     }).join('');
     document.getElementById('totalTools').textContent = totalTools;
+    panel.onclick = event => {
+      const button = event.target.closest('button.tool-name[data-tool]');
+      if (button && typeof openToolCard === 'function') openToolCard(button.dataset.tool);
+    };
   } catch(e) { console.warn('loadToolCategories failed', e); }
 }
 
 function toggleCat(uid) {
   const arrow = document.getElementById(uid + '_arrow');
   const tools = document.getElementById(uid + '_tools');
-  if (arrow && tools) { arrow.classList.toggle('open'); tools.classList.toggle('open'); }
+  if (arrow && tools) {
+    arrow.classList.toggle('open');
+    const open = tools.classList.toggle('open');
+    arrow.closest('button')?.setAttribute('aria-expanded', String(open));
+  }
 }
 
 async function loadProjects() {
@@ -1052,18 +1221,17 @@ async function loadProjects() {
     const panel = document.getElementById('projPanel');
     document.getElementById('projCount').textContent = projects.length;
     if (!projects.length) {
-      panel.innerHTML = `<div style="color:var(--text-faint);font-size:13px">${esc(_sidebarMessage('no_projects', 'Нет проектов'))}</div>`;
+      panel.innerHTML = `<div class="mgr-empty">${esc(_sidebarMessage('no_projects', 'Нет проектов'))}</div>`;
       return;
     }
     panel.innerHTML = projects.map(p => {
       const statusCfg = typeof getUiProjectStatusConfig === 'function'
         ? (getUiProjectStatusConfig(p.status) || {})
         : {};
-      return `<div class="proj-item">
+      return `<div class="mgr-row proj-item">
         <div class="proj-name">
-          ${statusCfg.icon || _sidebarDefaultIcon('project', '📁')}
           ${esc(p.name || p.project_name || '?')}
-          <span class="proj-status ${p.status || ''}">${esc(statusCfg.label || p.status || '')}</span>
+          <span class="chip-status mgr-chip ${_mgrChipKind(p.status)}">${esc(statusCfg.label || p.status || '')}</span>
         </div>
         ${p.task ? `<div class="proj-task">${esc(p.task.substring(0,100))}</div>` : ''}
       </div>`;
@@ -1075,252 +1243,267 @@ async function loadProjects() {
 //  Connections Manager
 // ═══════════════════════════════════════════════════
 const connectionMgr = (() => {
-  let _routes = [];
-
-  const _statusClass = (status) => {
-    if (status === 'ok') return 'done';
-    if (status === 'auth_required') return 'pending';
-    if (status === 'transport_unavailable') return 'failed';
-    return 'in_progress';
+  let _routes = [], _loadVersion = 0, _pending = false, _reload = false;
+  const _readChecks = new Map();
+  const text = key => _sidebarUiText(`connections.${key}`, key);
+  const fmt = (key, vars) => _sidebarUiFmt(`connections.${key}`, key, vars);
+  const statusText = value => _sidebarUiText(`connections.statuses.${value}`, value || text('statuses.unknown'));
+  const statusClass = status => status === 'ok' ? 'done' : status === 'auth_required' ? 'pending' : 'failed';
+  const list = () => {
+    const overlay = document.getElementById('onboardingOverlay');
+    return (overlay?.classList.contains('visible') && document.getElementById('onboardingConnectionList'))
+      || document.getElementById('connectionMgrList');
   };
+  const keyOf = route => String(route.channel_key || route.route || '');
+  const rowOf = button => button?.closest('.connection-row, .connection-add');
+  const field = (row, name) => row?.querySelector(`[data-field="${name}"]`)?.value || '';
+  const input = (name, type = 'text', value = '', autocomplete = 'off') =>
+    `<label class="connection-field"><span>${esc(text(name))}</span><input data-field="${name}" type="${type}" autocomplete="${autocomplete}" aria-label="${esc(text(name))}" value="${esc(value)}"${name === 'api_id' ? ' inputmode="numeric"' : ''}></label>`;
+  const button = (action, key = '') => `<button class="btn ${action === 'revoke' ? 'btn-danger' : 'btn-default'} mgr-btn" data-action="${action}" data-route="${esc(key)}">${esc(text(action))}</button>`;
 
-  const _label = (value, fallback = '') => String(value || fallback || '').trim();
-
-  function _routeDetails(route) {
-    const auth = route.auth || {};
-    const account = route.account_identity || {};
-    const last2fa = route.last_2fa_attempt || {};
+  function details(route) {
     const lines = [
-      route.channel_key ? `route: ${route.channel_key}` : '',
-      account.display_label ? `account: ${account.display_label}` : '',
-      route.credentials_status ? `credentials: ${route.credentials_status}` : '',
-      route.session_status ? `session: ${route.session_status}` : '',
-      route.read ? `read: ${route.read}` : '',
-      route.send ? `send: ${route.send}` : '',
-      route.verify ? `verify: ${route.verify}` : '',
-      route.mailbox_count !== undefined ? `mailboxes: ${route.mailbox_count}` : '',
-      route.read_only ? 'mode: read-only IMAP' : '',
-      route.last_error ? `last error: ${route.last_error}` : '',
-      auth.reason ? `auth: ${auth.reason}` : '',
-      route.service_route_explanation || '',
-      last2fa.request_id ? `recovery request #${last2fa.request_id}: ${last2fa.status || 'pending'}` : '',
-      route.recovery || '',
-    ].filter(Boolean);
-    return lines.join('\n');
+      ['route', keyOf(route)], ['account_label', route.account_identity?.display_label],
+      ['credentials', route.credentials_status && statusText(route.credentials_status)],
+      ['read', route.read && statusText(route.read)], ['send', route.send && statusText(route.send)],
+      ['verify_label', route.verify && statusText(route.verify)],
+      ['mailboxes', route.mailbox_count], ['last_error', route.last_error],
+      ['recovery_request', route.last_2fa_attempt?.request_id],
+    ].filter(([, value]) => value !== undefined && value !== null && value !== '');
+    return lines.map(([label, value]) => `${text(label)}: ${value}`)
+      .concat([route.auth?.reason, route.read_only ? text('read_only') : '',
+        route.service_route_explanation, route.recovery].filter(Boolean)).join('\n');
   }
 
-  function _emailConnectForm() {
-    return `<div class="mgr-row connection-add">
-      <div class="mgr-title">
-        <div>Email read-only</div>
-        <div class="connection-auth email-auth">
-          <input data-field="account" autocomplete="username" placeholder="mailbox@example.com">
-          <input data-field="app_password" type="password" autocomplete="new-password" placeholder="app password">
-          <button class="mgr-btn" data-action="email_connect" title="Save and test read-only IMAP">Save</button>
-          <button class="mgr-btn" data-action="email_help" title="Create app-password recovery request">?</button>
-        </div>
-      </div>
-    </div>`;
+  function checklist(route) {
+    const read = _readChecks.get(keyOf(route));
+    // ConnectionHealthProbe describes capability and auth, not an actual fetch.
+    const auth = route.auth?.authenticated;
+    const rows = [
+      ['auth', auth === true ? text('statuses.ok') : auth === false ? text('needs_auth') : text('statuses.unknown')],
+      ['session', statusText(route.session_status)],
+      ['read_check', read ? text(read.ok === true ? 'read_ok' : 'read_failed') : text('read_unknown')],
+    ];
+    const proof = read ? `<p class="connection-read-evidence">${esc(text('read_source'))}${read.last_checked_at ? ` · ${esc(read.last_checked_at)}` : ''}${Number.isInteger(read.event_count) && read.event_count >= 0 ? ` · ${esc(text('events'))}: ${read.event_count}` : ''}${read.reason ? ` · ${esc(read.reason)}` : ''}</p>` : '';
+    return `<section class="connection-checks"><h4>${esc(text('checks'))}</h4><ul>${rows.map(([name, value]) => `<li data-check="${name}"><span>${esc(text(name))}</span><span>${esc(value)}</span></li>`).join('')}</ul>${proof}</section>`;
   }
 
-  function _telegramAuthForm(route, key) {
+  function codeCell(number) {
+    return `<input class="connection-code-cell" inputmode="numeric" autocomplete="${number === 1 ? 'one-time-code' : 'off'}" aria-label="${esc(fmt('code_cell', {number}))}">`;
+  }
+
+  function telegramForm(route, key) {
     if (!String(route.route_type || key).startsWith('telegram')) return '';
-    return `<div class="connection-auth">
-      <input data-field="api_id" inputmode="numeric" autocomplete="off" placeholder="api_id">
-      <input data-field="api_hash" type="password" autocomplete="off" placeholder="api_hash">
-      <input data-field="phone" autocomplete="tel" placeholder="+phone">
-      <input data-field="code" inputmode="numeric" autocomplete="one-time-code" placeholder="code">
-      <input data-field="password" type="password" autocomplete="current-password" placeholder="2FA password">
-      <button class="mgr-btn" data-action="send_code" data-route="${esc(key)}" title="Send login code">Code</button>
-      <button class="mgr-btn" data-action="verify" data-route="${esc(key)}" title="Verify code or 2FA">Verify</button>
-      <button class="mgr-btn" data-action="test_session" data-route="${esc(key)}" title="Test session">Test</button>
-    </div>`;
+    return `<div class="connection-auth">${input('api_id')}${input('api_hash', 'password')}${input('phone', 'tel', '', 'tel')}
+      <fieldset class="connection-code"><legend>${esc(text('code'))}</legend><input type="hidden" data-field="code">
+        <div class="connection-code-cells">${Array.from({length:5}, (_, i) => codeCell(i + 1)).join('')}</div></fieldset>
+      ${input('password', 'password', '', 'current-password')}
+      <div class="connection-actions">${button('send_code', key)}${button('verify', key)}${button('test_session', key)}</div></div>`;
   }
 
-  function _emailAuthForm(route, key) {
-    if (!String(route.route_type || key).startsWith('email')) return '';
-    const account = key.startsWith('email:') ? key.slice(6) : '';
-    return `<div class="connection-auth email-auth">
-      <input data-field="account" autocomplete="username" placeholder="mailbox@example.com" value="${esc(account)}">
-      <input data-field="app_password" type="password" autocomplete="new-password" placeholder="app password">
-      <button class="mgr-btn" data-action="email_connect" data-route="${esc(key)}" title="Save and test read-only IMAP">Save</button>
-      <button class="mgr-btn" data-action="test_session" data-route="${esc(key)}" title="Test read session">Test</button>
-      <button class="mgr-btn" data-action="help" data-route="${esc(key)}" title="Create app-password recovery request">?</button>
-    </div>`;
+  function emailForm(key = '') {
+    return `<div class="connection-auth email-auth">${input('account', 'email', key.startsWith('email:') ? key.slice(6) : '', 'username')}
+      ${input('app_password', 'password', '', 'new-password')}<div class="connection-actions">
+      ${button('save', key)}${key ? button('test_session', key) : ''}${button('help', key)}</div></div>`;
   }
 
-  function _mailboxList(route) {
-    const boxes = Array.isArray(route.mailboxes) ? route.mailboxes.slice(0, 6) : [];
-    if (!boxes.length) return '';
-    return `<div class="connection-mailboxes">${boxes.map(box => {
-      const title = box.title || box.folder || box.kind || 'folder';
-      const unread = Number(box.unread || 0);
-      return `<span title="${esc(box.kind || 'folder')}">${esc(title)}${unread ? ` (${unread})` : ''}</span>`;
-    }).join('')}</div>`;
-  }
-
-  function render() {
-    const list = document.getElementById('connectionMgrList');
-    if (!list) return;
-    const rows = _routes.map((route) => {
-      const key = _label(route.channel_key, route.route);
-      const status = _label(route.connection_status, 'unknown');
-      const statusClass = _statusClass(status);
-      const title = _label(route.title, key);
-      const details = _routeDetails(route);
-      const checked = route.last_checked_at ? `<span class="mgr-date">${esc(route.last_checked_at.substring(5, 16))}</span>` : '';
-      return `<div class="mgr-row connection-row" data-route="${esc(key)}">
-        <div class="mgr-title">
-          <div>${esc(title)}</div>
-          ${details ? `<pre class="connection-details">${esc(details)}</pre>` : ''}
-          ${_telegramAuthForm(route, key)}
-          ${_emailAuthForm(route, key)}
-          ${_mailboxList(route)}
-        </div>
-        <div class="mgr-meta">
-          ${checked}
-          <span class="mgr-badge ${statusClass}">${esc(status)}</span>
-          <button class="mgr-btn" title="Reconnect" data-action="reconnect" data-route="${esc(key)}">R</button>
-          <button class="mgr-btn" title="Create recovery request" data-action="help" data-route="${esc(key)}">?</button>
-          <button class="mgr-btn" title="Revoke" data-action="revoke" data-route="${esc(key)}">x</button>
-        </div>
-      </div>`;
-    }).join('');
-    list.innerHTML = _emailConnectForm() + (rows || `<div class="mgr-empty">No connections</div>`);
-    list.querySelectorAll('button[data-action]').forEach((btn) => {
-      btn.addEventListener('click', async (event) => {
+  function bindCode(group) {
+    const cells = () => [...group.querySelectorAll('.connection-code-cell')];
+    const sync = () => { group.querySelector('[data-field="code"]').value = cells().map(cell => cell.value).join(''); };
+    const distribute = (target, value, replaceTail = false) => {
+      const chars = Array.from(value.replace(/\s+/g, ''));
+      const start = cells().indexOf(target);
+      while (cells().length < start + chars.length) {
+        group.querySelector('.connection-code-cells').insertAdjacentHTML('beforeend', codeCell(cells().length + 1));
+      }
+      if (replaceTail) cells().slice(start).forEach(cell => { cell.value = ''; });
+      chars.forEach((char, offset) => { cells()[start + offset].value = char; });
+      if (!chars.length) target.value = '';
+      sync();
+      const next = cells()[Math.min(start + Math.max(1, chars.length), cells().length - 1)];
+      next.focus();
+      if (next !== cells().at(-1)) next.select();
+    };
+    group.addEventListener('input', event => {
+      if (event.target.matches('.connection-code-cell')) distribute(event.target, event.target.value);
+    });
+    group.addEventListener('paste', event => {
+      if (!event.target.matches('.connection-code-cell')) return;
+      event.preventDefault();
+      distribute(event.target, event.clipboardData.getData('text'), true);
+    });
+    group.addEventListener('keydown', event => {
+      const at = cells().indexOf(event.target);
+      if (at < 0) return;
+      if (event.key === 'Backspace' && !event.target.value && at > 0) {
+        event.preventDefault(); cells()[at - 1].value = ''; cells()[at - 1].focus(); sync();
+      } else if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
         event.preventDefault();
-        event.stopPropagation();
-        const route = btn.dataset.route || '';
-        const action = btn.dataset.action || '';
-        if (action === 'reconnect') await reconnect(route);
-        if (action === 'send_code') await telegramAuth(btn, 'connect');
-        if (action === 'verify') await telegramAuth(btn, 'verify');
-        if (action === 'email_connect') await emailAuth(btn);
-        if (action === 'email_help') await emailAuth(btn, 'recovery');
-        if (action === 'test_session') await testSession(route);
-        if (action === 'help') await requestRecovery(route);
-        if (action === 'revoke') await revoke(route);
-      });
+        const next = cells()[Math.max(0, Math.min(at + (event.key === 'ArrowLeft' ? -1 : 1), cells().length - 1))];
+        next.focus(); next.select();
+      }
     });
   }
 
+  function render() {
+    if (!list() || _pending) return;
+    const rows = _routes.map(route => {
+      const key = keyOf(route), status = route.connection_status || 'unknown';
+      const boxes = Array.isArray(route.mailboxes) ? route.mailboxes.slice(0, 6) : [];
+      return `<article class="mgr-row connection-row" data-route="${esc(key)}"><header class="connection-head">
+        <h3>${esc(route.title || key)}</h3><span class="chip-status mgr-chip ${statusClass(status)}">${esc(statusText(status))}</span></header>
+        <div class="connection-body">${checklist(route)}<details class="connection-disclosure"><summary>${esc(text('details'))}</summary><pre class="connection-details">${esc(details(route))}</pre></details>
+        ${telegramForm(route, key)}${String(route.route_type || key).startsWith('email') ? emailForm(key) : ''}
+        <div class="connection-mailboxes">${boxes.map(box => `<span>${esc(box.title || box.folder || box.kind || '')}${Number(box.unread) > 0 ? ` (${Number(box.unread)})` : ''}</span>`).join('')}</div>
+        ${route.last_checked_at ? `<time class="mgr-date">${esc(route.last_checked_at)}</time>` : ''}
+        <div class="connection-actions">${button('reconnect', key)}${button('help', key)}${button('revoke', key)}</div></div></article>`;
+    }).join('');
+    list().innerHTML = `<article class="mgr-row connection-add"><header class="connection-head"><h3>${esc(text('email_title'))}</h3></header><div class="connection-body">${emailForm()}</div></article>` +
+      (rows || `<div class="mgr-empty">${esc(text('none'))}</div>`) +
+      `<aside class="connection-directions"><h3>${esc(text('directions_title'))}</h3><p>${esc(text('directions_body'))}</p></aside>`;
+    list().querySelectorAll('.connection-code').forEach(bindCode);
+    list().querySelectorAll('button[data-action]').forEach(btn => btn.addEventListener('click', async event => {
+      event.preventDefault(); event.stopPropagation();
+      if (_pending) return;
+      if (list()?.id === 'onboardingConnectionList' && typeof onboardingMgr !== 'undefined' && onboardingMgr.state?.stand_notice) {
+        showToast(onboardingMgr.state.stand_notice);
+        return;
+      }
+      _pending = true; ++_loadVersion;
+      const row = rowOf(btn), key = btn.dataset.route || '';
+      row.setAttribute('aria-busy', 'true');
+      try {
+        const action = btn.dataset.action;
+        if (action === 'send_code' || action === 'verify') await telegramAuth(btn, action === 'send_code' ? 'connect' : 'verify');
+        else if (action === 'save') await emailAuth(btn);
+        else if (action === 'test_session') await testSession(key);
+        else if (action === 'reconnect') await reconnect(key);
+        else if (action === 'revoke') await revoke(key);
+        else if (action === 'help') {
+          const target = key || (field(row, 'account').trim() ? `email:${field(row, 'account').trim()}` : '');
+          if (!target) throw new Error(text('empty_recovery'));
+          await requestRecovery(target);
+        }
+      } catch (error) {
+        _reload = false;
+        let output = row.querySelector('.connection-error');
+        if (!output) { output = document.createElement('p'); output.className = 'connection-error'; output.setAttribute('role', 'alert'); row.append(output); }
+        output.textContent = error.message || text('failed');
+      } finally {
+        _pending = false; row.removeAttribute('aria-busy');
+        if (_reload) { _reload = false; await load(); }
+      }
+    }));
+  }
+
   async function load() {
-    const list = document.getElementById('connectionMgrList');
-    if (list && !_routes.length) {
-      list.innerHTML = `<div class="mgr-loading"><span class="mgr-spinner"></span> Loading...</div>`;
-    }
+    if (_pending) { _reload = true; return; }
+    const version = ++_loadVersion;
+    if (list() && !_routes.length) list().innerHTML = `<div class="mgr-loading">${esc(text('loading'))}</div>`;
     try {
-      const data = await fetch('/api/connections/health').then(r => r.json());
-      _routes = data.routes || [];
+      const response = await fetch('/api/connections/health');
+      const data = await response.json();
+      if (version !== _loadVersion) return;
+      if (!response.ok || data.success !== true || !Array.isArray(data.routes)) throw new Error(data.error || text('failed'));
+      _routes = data.routes;
+      for (const key of _readChecks.keys()) {
+        if (!_routes.some(route => keyOf(route) === key && route.auth?.authenticated === true)) _readChecks.delete(key);
+      }
       render();
-    } catch (e) {
-      if (list) list.innerHTML = _sidebarInlineError(_sidebarUiError(e.message), 'padding:12px;color:var(--text-faint)');
+    } catch (error) {
+      if (version !== _loadVersion) return;
+      _routes = []; _readChecks.clear();
+      if (list()) list().innerHTML = _sidebarInlineError(error.message || text('failed'));
     }
   }
 
-  function _emailPayload(button) {
-    const row = button.closest('.connection-row, .connection-add');
-    const field = (name) => row?.querySelector(`[data-field="${name}"]`)?.value || '';
-    const route = button.dataset.route || '';
-    const accountFromRoute = route.startsWith('email:') ? route.slice(6) : '';
-    return {
-      channel_key: route,
-      account: field('account').trim() || accountFromRoute,
-      app_password: field('app_password'),
-    };
-  }
-
-  async function reconnect(channelKey) {
-    const res = await fetch('/api/connections/reconnect', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({channel_key: channelKey}),
-    }).then(r => r.json()).catch(e => ({success: false, error: e.message}));
-    showToast(res.success ? 'Connection refreshed' : (res.error || 'Reconnect failed'), res.success ? 'success' : 'error');
-    await load();
-  }
-
-  function _authPayload(button) {
-    const row = button.closest('.connection-row, .connection-add');
-    const field = (name) => row?.querySelector(`[data-field="${name}"]`)?.value || '';
-    return {
-      channel_key: button.dataset.route || '',
-      api_id: field('api_id').trim(),
-      api_hash: field('api_hash').trim(),
-      phone: field('phone').trim(),
-      code: field('code').trim(),
-      password: field('password'),
-    };
-  }
-
-  async function telegramAuth(button, mode) {
-    const payload = _authPayload(button);
-    payload.action = mode;
-    const res = await fetch('/api/connections/telegram-auth', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify(payload),
-    }).then(r => r.json()).catch(e => ({success: false, error: e.message}));
-    const reason = res.auth?.reason || res.error || res.next_step || '';
-    showToast(res.success ? (res.next_step === 'connected' ? 'Telegram connected' : `Telegram ${reason || 'needs next step'}`) : reason, res.success ? 'success' : 'error');
-    await load();
-  }
-
-  async function emailAuth(button, mode = 'connect') {
-    const payload = _emailPayload(button);
-    if (mode === 'recovery' && !payload.channel_key && payload.account) {
-      payload.channel_key = `email:${payload.account}`;
+  async function post(path, payload) {
+    const response = await fetch(`/api/connections/${path}`, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)});
+    const data = await response.json();
+    if (!response.ok || data.success !== true) {
+      const error = new Error(data.error || text('failed'));
+      error.result = data;
+      throw error;
     }
-    if (mode === 'recovery' && payload.channel_key) {
-      await requestRecovery(payload.channel_key);
-      return;
+    return data;
+  }
+
+  function clearSecrets(row) {
+    row?.querySelectorAll('input[type="password"], .connection-code-cell, [data-field="code"]').forEach(input => { input.value = ''; });
+  }
+
+  function invalidateRead(key) {
+    _readChecks.delete(key);
+    const row = [...(list()?.querySelectorAll('.connection-row') || [])].find(item => item.dataset.route === key);
+    const value = row?.querySelector('[data-check="read_check"] > span:last-child');
+    if (value) value.textContent = text('read_unknown');
+    row?.querySelector('.connection-read-evidence')?.remove();
+  }
+
+  async function telegramAuth(btn, action) {
+    const row = rowOf(btn), channel_key = btn.dataset.route || '';
+    invalidateRead(channel_key);
+    const payload = {channel_key, action};
+    for (const name of ['api_id','api_hash','phone','code','password']) payload[name] = name === 'password' ? field(row, name) : field(row, name).trim();
+    if (action === 'connect') payload.code = '';
+    else if (!payload.code) throw new Error(text('verify_code'));
+    const data = await post('telegram-auth', payload);
+    if (data.auth?.authenticated === true) {
+      clearSecrets(row); showToast(text('telegram_connected')); await load();
+    } else if (['needs_code', 'needs_2fa'].includes(data.auth?.reason)) {
+      // The native adapter requires the same code again alongside a 2FA password.
+      // Keep this form alive through both challenges; never persist its values.
+      _reload = false;
+      let notice = row.querySelector('.connection-notice');
+      if (!notice) { notice = document.createElement('p'); notice.className = 'connection-notice'; notice.setAttribute('role', 'status'); row.append(notice); }
+      notice.textContent = text(data.auth.reason === 'needs_2fa' ? 'verify_2fa' : 'verify_code');
+      row.querySelector('.connection-error')?.remove();
+      if (data.health && keyOf(data.health) === channel_key) row.querySelector('.connection-checks').outerHTML = checklist(data.health);
+      row.querySelector(data.auth.reason === 'needs_2fa' ? '[data-field="password"]' : '.connection-code-cell')?.focus();
+    } else throw new Error(data.auth?.reason || text('failed'));
+  }
+
+  async function emailAuth(btn) {
+    const row = rowOf(btn), channel_key = btn.dataset.route || '';
+    const account = field(row, 'account').trim() || channel_key.slice(6);
+    invalidateRead(channel_key || `email:${account.toLowerCase()}`);
+    let data;
+    try { data = await post('email-auth', {channel_key, account, app_password:field(row, 'app_password')}); }
+    catch (error) {
+      const result = error.result;
+      if (result?.read_check?.ok === false && result.auth?.authenticated === true) {
+        _readChecks.set(result.channel_key || channel_key || `email:${account.toLowerCase()}`, result.read_check);
+        if (result.health && row.querySelector('.connection-checks')) row.querySelector('.connection-checks').outerHTML = checklist(result.health);
+      }
+      throw error;
     }
-    const res = await fetch('/api/connections/email-auth', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify(payload),
-    }).then(r => r.json()).catch(e => ({success: false, error: e.message}));
-    const reason = res.auth?.reason || res.error || res.next_step || '';
-    const ok = res.success && res.next_step === 'read_ok';
-    const count = Number(res.mailbox_count || 0);
-    showToast(ok ? `Email read OK - ${count} folders` : (reason || 'Email needs app password'), ok ? 'success' : 'error');
+    clearSecrets(row);
+    const key = data.channel_key || channel_key || `email:${account.toLowerCase()}`;
+    if (data.read_check && typeof data.read_check.ok === 'boolean') _readChecks.set(key, data.read_check);
+    showToast(text(data.read_check?.ok === true ? 'read_ok' : 'read_failed'), data.read_check?.ok === true ? 'success' : 'error');
     await load();
   }
 
-  async function testSession(channelKey) {
-    const res = await fetch('/api/connections/test', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({channel_key: channelKey}),
-    }).then(r => r.json()).catch(e => ({success: false, error: e.message}));
-    const status = res.health?.connection_status || res.error || 'unknown';
-    showToast(res.success ? `Session ${status}` : status, res.success && status === 'ok' ? 'success' : 'error');
+  async function reconnect(channel_key) {
+    invalidateRead(channel_key);
+    await post('reconnect', {channel_key}); showToast(text('refreshed')); await load();
+  }
+  async function testSession(channel_key) {
+    const data = await post('test', {channel_key});
+    showToast(statusText(data.health?.connection_status), data.health?.connection_status === 'ok' ? 'success' : 'error');
     await load();
   }
-
-  async function requestRecovery(channelKey) {
-    const res = await fetch('/api/connections/recovery-request', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({channel_key: channelKey}),
-    }).then(r => r.json()).catch(e => ({success: false, error: e.message}));
-    showToast(res.success ? `Recovery request #${res.request_id || ''}` : (res.error || 'Recovery request failed'), res.success ? 'success' : 'error');
-    await load();
+  async function requestRecovery(channel_key) {
+    const data = await post('recovery-request', {channel_key});
+    showToast(`${text('recovery_request')}: ${data.request_id || ''}`); await load();
   }
-
-  async function revoke(channelKey) {
-    const ok = await showAppConfirm(`Revoke ${channelKey}?`, {confirmLabel: 'Revoke'});
-    if (!ok) return;
-    const res = await fetch('/api/connections/revoke', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({channel_key: channelKey}),
-    }).then(r => r.json()).catch(e => ({success: false, error: e.message}));
-    showToast(res.success ? 'Connection revoked' : (res.error || 'Revoke failed'), res.success ? 'success' : 'error');
-    await load();
+  async function revoke(channel_key) {
+    if (!await showAppConfirm(fmt('revoke_question', {route:channel_key}), {confirmLabel:text('revoke')})) return;
+    invalidateRead(channel_key);
+    const data = await post('revoke', {channel_key});
+    if (data.deleted?.success === false || data.unregistered === false) throw new Error(text('failed'));
+    showToast(text('revoked')); await load();
   }
-
   return {load, render, reconnect, requestRecovery, revoke, telegramAuth, emailAuth, testSession};
 })();
 
@@ -1338,7 +1521,7 @@ const resourceGraphMgr = (() => {
     }
     const main = document.getElementById('resourceGraphMain');
     if (main) {
-      main.innerHTML = _sidebarInlineError('Resource graph workbench unavailable', 'padding:12px;color:var(--text-faint)');
+      main.innerHTML = _sidebarInlineError('Resource graph workbench unavailable', 'muted');
     }
   }
 
@@ -1362,30 +1545,34 @@ const resourceGraphMgr = (() => {
 // ═══════════════════════════════════════════════════
 const identityGraphMgr = (() => {
   let _health = null;
+  let _request = 0;
+  let _loading = false;
+  let _failed = false;
 
-  const _statusClass = (status) => {
-    if (status === 'ok') return 'done';
-    if (status === 'warn') return 'important';
-    if (status === 'pending') return 'pending';
-    return 'in_progress';
+  const _text = (path, fallback) => {
+    const value = path.split('.').reduce((current, key) => (
+      current && typeof current === 'object' && Object.hasOwn(current, key) ? current[key] : undefined
+    ), _sidebarUiConfig().identity_health);
+    if (value && typeof value === 'object' && (value.ru || value.en)) {
+      return typeof _uiLabel === 'function'
+        ? _uiLabel({title_i18n: value, title: fallback}) : (value.ru || value.en || fallback);
+    }
+    return typeof value === 'string' && value ? value : fallback;
   };
-
-  const _statusLabel = (status) => {
-    if (status === 'ok') return 'ok';
-    if (status === 'warn') return 'needs review';
-    if (status === 'pending') return 'pending';
-    return status || 'unknown';
-  };
+  const _record = value => value && typeof value === 'object' && !Array.isArray(value);
+  const _count = value => Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+  const _statusClass = status => status === 'warn' || status === 'pending' ? 'yellow' : 'neutral';
+  const _statusLabel = status => _text(`statuses.${status}`, _text('statuses.unknown', 'Неизвестно'));
 
   function _compactTime(value) {
-    const text = String(value || '').trim();
+    const text = typeof value === 'string' ? value.trim() : '';
     return text ? text.replace('T', ' ').replace('Z', '').substring(0, 16) : '—';
   }
 
   function _kv(map) {
-    const items = Object.entries(map || {}).filter(([, count]) => Number(count || 0) > 0);
-    if (!items.length) return '';
-    return items.map(([key, count]) => `${key}: ${count}`).join(' · ');
+    if (!_record(map)) return '';
+    return Object.entries(map).filter(([, count]) => _count(count) > 0)
+      .map(([key, count]) => `${_text('terms.' + key, key)}: ${count}`).join(' · ');
   }
 
   function _metric(label, value) {
@@ -1395,74 +1582,91 @@ const identityGraphMgr = (() => {
 
   function _sectionMetrics(section) {
     const metrics = [
-      _metric('count', Number(section.count || 0)),
-      section.confirmed_count !== undefined ? _metric('confirmed', Number(section.confirmed_count || 0)) : '',
-      section.profile_conflicts !== undefined ? _metric('profile', Number(section.profile_conflicts || 0)) : '',
-      section.open_requests !== undefined ? _metric('asks', Number(section.open_requests || 0)) : '',
+      _metric(_text('metrics.count', 'Количество'), _count(section.count)),
+      _metric(_text('metrics.confirmed', 'Подтверждены'), _count(section.confirmed_count)),
+      _metric(_text('metrics.profile', 'Профили'), _count(section.profile_conflicts)),
+      _metric(_text('metrics.asks', 'Запросы'), _count(section.open_requests)),
     ].filter(Boolean);
     const secondary = [
-      _kv(section.identifier_types) ? _metric('types', _kv(section.identifier_types)) : '',
-      _kv(section.roles) ? _metric('roles', _kv(section.roles)) : '',
-      _kv(section.evidence_families) ? _metric('families', _kv(section.evidence_families)) : '',
-      _kv(section.subject_kinds) ? _metric('subjects', _kv(section.subject_kinds)) : '',
-      _kv(section.kinds) ? _metric('kinds', _kv(section.kinds)) : '',
+      _metric(_text('metrics.types', 'Типы'), _kv(section.identifier_types)),
+      _metric(_text('metrics.roles', 'Роли'), _kv(section.roles)),
+      _metric(_text('metrics.families', 'Основания'), _kv(section.evidence_families)),
+      _metric(_text('metrics.subjects', 'Субъекты'), _kv(section.subject_kinds)),
+      _metric(_text('metrics.kinds', 'Виды'), _kv(section.kinds)),
     ].filter(Boolean);
-    return `<div class="graph-metrics">${metrics.join('')}</div>${secondary.length ? `<div class="graph-metrics graph-metrics-secondary">${secondary.join('')}</div>` : ''}`;
+    return `${metrics.length ? `<div class="graph-metrics">${metrics.join('')}</div>` : ''}${secondary.length ? `<div class="graph-metrics graph-metrics-secondary">${secondary.join('')}</div>` : ''}`;
   }
 
   function render() {
     const list = document.getElementById('identityGraphHealthList');
     if (!list) return;
+    list.setAttribute('aria-busy', String(_loading));
+    if (_loading) {
+      list.innerHTML = `<div class="mgr-loading"><span class="mgr-spinner"></span> ${esc(_text('loading', 'Загрузка…'))}</div>`;
+      return;
+    }
+    if (_failed) {
+      list.innerHTML = `<div class="sidebar-notice-muted" role="alert">${esc(_text('unavailable', 'Не удалось загрузить сводку идентичностей.'))}</div>
+        <button type="button" class="btn btn-secondary" data-identity-retry>${esc(_text('retry', 'Повторить'))}</button>`;
+      list.querySelector('[data-identity-retry]').onclick = load;
+      return;
+    }
     if (!_health) {
-      list.innerHTML = `<div class="mgr-empty">Нет данных по идентичностям</div>`;
+      list.innerHTML = `<div class="mgr-empty">${esc(_text('empty', 'Нет данных по идентичностям'))}</div>`;
       return;
     }
-    if (_health.success === false) {
-      list.innerHTML = _sidebarInlineError(_health.error || 'Identity graph unavailable', 'padding:12px;color:var(--text-faint)');
-      return;
-    }
-    const summary = _health.summary || {};
+    const summary = _health.summary;
     const summaryHtml = `<div class="mgr-row identity-graph-summary resource-graph-summary">
       <div class="mgr-title graph-title">
-        <div>Синхронизация идентичностей</div>
+        <div>${esc(_text('title', 'Синхронизация идентичностей'))}</div>
         <div class="graph-metrics">
-          ${_metric('last sync', _compactTime(_health.last_sync_time))}
-          ${_metric('sightings', Number(summary.identifier_sightings || 0))}
-          ${_metric('subjects', Number(summary.person_profiles || 0))}
+          ${_metric(_text('metrics.last_sync', 'Последняя синхронизация'), _compactTime(_health.last_sync_time))}
+          ${_metric(_text('metrics.sightings', 'Наблюдения'), _count(summary.identifier_sightings))}
+          ${_metric(_text('metrics.profiles', 'Профили'), _count(summary.person_profiles))}
         </div>
       </div>
-      <div class="mgr-meta">
-        <span class="mgr-date">${esc(_compactTime(_health.generated_at))}</span>
-      </div>
+      <div class="mgr-meta"><span class="mgr-date">${esc(_compactTime(_health.generated_at))}</span></div>
     </div>`;
-    const sections = Array.isArray(_health.sections) ? _health.sections : [];
-    const rows = sections.map((section) => {
-      const status = section.status || 'unknown';
-      return `<div class="mgr-row resource-graph-row" data-section="${esc(section.id || '')}">
-        <div class="mgr-title graph-title">
-          <div>${esc(section.label || section.id || 'section')}</div>
-          ${_sectionMetrics(section)}
-        </div>
+    const rows = _health.sections.map(section => {
+      const status = typeof section.status === 'string' ? section.status : 'unknown';
+      const id = typeof section.id === 'string' ? section.id : '';
+      const label = _text(`sections.${id}`, typeof section.label === 'string' && section.label
+        ? section.label : _text('section', 'Источник'));
+      return `<div class="mgr-row resource-graph-row" data-section="${esc(id)}">
+        <div class="mgr-title graph-title"><div>${esc(label)}</div>${_sectionMetrics(section)}</div>
         <div class="mgr-meta">
           <span class="mgr-date">${esc(_compactTime(section.last_sync_time))}</span>
-          <span class="mgr-badge ${_statusClass(status)}">${esc(_statusLabel(status))}</span>
+          <span class="chip-entity ${_statusClass(status)}">${esc(_statusLabel(status))}</span>
         </div>
       </div>`;
     }).join('');
-    list.innerHTML = summaryHtml + (rows || `<div class="mgr-empty">Нет строк графа идентичностей</div>`);
+    list.innerHTML = summaryHtml + (rows || `<div class="mgr-empty">${esc(_text('empty_sources', 'Нет данных по источникам идентичностей'))}</div>`);
   }
 
   async function load() {
-    const list = document.getElementById('identityGraphHealthList');
-    if (list && !_health) {
-      list.innerHTML = `<div class="mgr-loading"><span class="mgr-spinner"></span> Loading...</div>`;
-    }
+    const request = ++_request;
+    _loading = true;
+    _failed = false;
+    render();
     try {
-      _health = await fetch('/api/identity-graph/health').then((r) => r.json());
-      render();
-    } catch (e) {
-      const msg = _sidebarUiError(e.message) || 'Не удалось загрузить граф идентичностей';
-      if (list) list.innerHTML = _sidebarInlineError(msg, 'padding:12px;color:var(--text-faint)');
+      const response = await fetch('/api/identity-graph/health');
+      if (!response.ok) throw new Error('identity health unavailable');
+      const health = await response.json();
+      if (!_record(health) || health.success !== true || !_record(health.summary)
+          || !Array.isArray(health.sections) || !health.sections.every(_record)) {
+        throw new Error('invalid identity health');
+      }
+      if (request === _request) _health = health;
+    } catch (_) {
+      if (request === _request) {
+        _health = null;
+        _failed = true;
+      }
+    } finally {
+      if (request === _request) {
+        _loading = false;
+        render();
+      }
     }
   }
 
@@ -1473,6 +1677,9 @@ const identityGraphMgr = (() => {
 //  Channels Manager
 // ═══════════════════════════════════════════════════
 const channelsMgr = (() => {
+  let _channelRequest = 0;
+  let _listRequest = 0;
+  let _composerChrome = null;
   const _catLabel = (key) => _sidebarUiPath(`channels.categories.${key}`) || key;
   const _CHANNEL_DEBUG_PREVIEW = /readiness\s+bootstrap|score=\d|pushed=\d|skipped=\d/i;
   const _CHANNEL_CATEGORY_ICONS = {
@@ -1510,6 +1717,9 @@ const channelsMgr = (() => {
   let _rootChannels = [];
   const _expanded = new Set();
   const _subchannels = new Map();
+  const _subchannelErrors = new Set();
+  const _subchannelRequests = new Map();
+  let _subchannelSerial = 0;
   const _subchannelSyncMarks = new Map();
   const _subchannelScrollTops = new Map();
 
@@ -1534,7 +1744,7 @@ const channelsMgr = (() => {
   const _subFlags = (sub) => {
     const flags = [];
     if (sub.is_admin) flags.push('<span class="channel-flag admin" title="admin">🛡</span>');
-    if (sub.is_readonly) flags.push('<span class="channel-flag readonly" title="readonly">🔒</span>');
+    if (sub.is_readonly || sub.can_send === false || sub.capabilities?.can_send === false) flags.push(`<span class="channel-flag readonly">${esc(_sidebarUiText('channels.read_only', 'Только чтение'))}</span>`);
     return flags.join('');
   };
 
@@ -1588,38 +1798,43 @@ const channelsMgr = (() => {
 
   async function _loadSubchannels(channelKey, force = false) {
     const previous = _subchannels.get(channelKey) || [];
-    if (force) _subchannels.delete(channelKey);
-    if (_subchannels.has(channelKey)) return _subchannels.get(channelKey) || [];
+    if (!force && _subchannels.has(channelKey)) return previous;
+    const request = ++_subchannelSerial;
+    _subchannelRequests.set(channelKey, request);
     try {
       const qs = force ? '?refresh=1' : '';
-      const res = await fetch(`/api/channels/${encodeURIComponent(channelKey)}/subchannels${qs}`).then(r => r.json());
+      const res = await _readChannelList(`/api/channels/${encodeURIComponent(channelKey)}/subchannels${qs}`, 'subchannels');
+      if (_subchannelRequests.get(channelKey) !== request) return _subchannels.get(channelKey) || [];
       const items = [...(res.subchannels || [])].sort(_compareChannelEntries);
       _subchannels.set(channelKey, items);
+      _subchannelErrors.delete(channelKey);
       return items;
     } catch (_) {
-      if (previous.length) {
-        _subchannels.set(channelKey, previous);
-        return previous;
-      }
-      _subchannels.set(channelKey, []);
-      return [];
+      if (_subchannelRequests.get(channelKey) !== request) return _subchannels.get(channelKey) || [];
+      _subchannels.set(channelKey, previous);
+      _subchannelErrors.add(channelKey);
+      return previous;
     }
   }
 
   function _renderSubchannels(channelKey) {
     const items = [...(_subchannels.get(channelKey) || [])].sort(_compareChannelEntries);
     if (!_expanded.has(channelKey)) return '';
+    const error = _subchannelErrors.has(channelKey) ? _readErrorHtml('subchannels', items.length > 0) : '';
     if (!items.length) {
-      return `<div class="subchannel-list" data-parent-ch="${esc(channelKey)}"><div class="subchannel-empty">${_sidebarUiText('channels.empty_subchannels', 'Подканалов нет')}</div></div>`;
+      return `<div class="subchannel-list" data-parent-ch="${esc(channelKey)}">${error || `<div class="subchannel-empty">${_sidebarUiText('channels.empty_subchannels', 'Подканалов нет')}</div>`}</div>`;
     }
-    return `<div class="subchannel-list" data-parent-ch="${esc(channelKey)}">${items.map(sub => {
+    return `<div class="subchannel-list" data-parent-ch="${esc(channelKey)}">${error}${items.map(sub => {
       const preview = _channelPreviewText(sub.last_message_preview || sub.description || '', 72);
       const unread = sub.unread > 0 ? `<span class="channel-unread">${sub.unread}</span>` : '';
       const pinned = sub.pinned ? _sidebarUiText('channels.pinned_prefix', '📌 ') : '';
       const active = sub.channel_key === _activeKey ? ' active' : '';
+      const title = _publicChannelTitle(sub, true);
+      const initial = Array.from(title.trim())[0] || '';
       return `<div class="item-card channel-item subchannel-item${active}" data-ch="${esc(sub.channel_key)}">
-        <div class="item-title">${pinned}${esc(_subIcon(sub))} ${esc(sub.title || sub.channel_key)}${unread}${_subFlags(sub)}</div>
-        ${preview ? `<div class="item-meta">${preview}</div>` : ''}
+        <span class="channel-avatar" aria-hidden="true">${esc(initial)}</span>
+        <span class="channel-row-copy"><span class="item-title">${pinned}${esc(title)}${_subFlags(sub)}</span>
+        ${preview ? `<span class="item-meta">${preview}</span>` : ''}</span>${unread}
       </div>`;
     }).join('')}</div>`;
   }
@@ -1762,7 +1977,8 @@ const channelsMgr = (() => {
     const pinnedChip = _renderPinnedChip(d);
     const detailChips = [statusChip, pinnedChip].filter(Boolean);
     const details = detailChips.length ? `<div class="telegram-msg-details">${detailChips.join('')}</div>` : '';
-    return `<div class="message ${side}"><div class="msg-role">${who}</div>${details}<div class="msg-body">${body}</div>${_renderMessageActions(actions, msg)}</div>`;
+    const time = _formatChannelMessageTime(msg.created_at, d.received_at);
+    return `<div class="message channel-message ${side}"><div class="msg-role">${who}</div>${details}<div class="msg-body">${body}</div>${time ? `<div class="channel-message-time">${time}</div>` : ''}${_renderMessageActions(actions, msg)}</div>`;
   }
 
   function _renderTelegramMessage(actions, msg) {
@@ -1802,9 +2018,26 @@ const channelsMgr = (() => {
     return `<div class="message telegram-msg ${side}"><div class="telegram-msg-bubble">${author}${details}${media}${bodyBlock}<div class="telegram-msg-footer">${meta}</div>${_renderMessageActions(actions, msg)}</div></div>`;
   }
 
-  function _humanizeChannelKey(key) {
-    const token = String(key || '').split(':').filter(Boolean).pop() || key;
-    return String(token).replace(/[_-]+/g, ' ').trim() || String(key || '');
+  function _renderChannelTimeline(messages, actions, isTelegram) {
+    let lastDay = '';
+    return messages.map(msg => {
+      const raw = msg.created_at || (msg.data?.received_at ? Number(msg.data.received_at) * 1000 : null);
+      const date = raw ? new Date(raw) : null;
+      const day = date && !Number.isNaN(date.getTime()) ? date.toLocaleDateString() : '';
+      const divider = day && day !== lastDay
+        ? `<div class="channel-date-label">${esc(day)}</div>` : '';
+      if (day) lastDay = day;
+      return divider + (isTelegram ? _renderTelegramMessage(actions, msg) : _renderGenericChannelMessage(actions, msg));
+    }).join('');
+  }
+
+  function _publicChannelTitle(item, conversation = false) {
+    const title = String(item?.title || '').trim();
+    // Transport keys and account addresses belong to routing, not public chrome.
+    if (title && title !== item?.channel_key && !title.includes('@') &&
+        !/^(?:telegram|email|imap|mail):/i.test(title) && !/^\+?[\d\s()-]{7,}$/.test(title)) return title;
+    return _sidebarUiText(conversation ? 'channels.unnamed_conversation' : 'channels.unnamed_channel',
+      conversation ? 'Разговор' : 'Канал');
   }
 
   function _findSubchannel(key) {
@@ -1823,12 +2056,12 @@ const channelsMgr = (() => {
     const { sub, parentKey } = _findSubchannel(key);
     if (sub) {
       const root = _findRootChannel(parentKey);
-      const resource = root?.title || _humanizeChannelKey(parentKey || key);
-      const chat = sub.title || _humanizeChannelKey(key);
+      const resource = _publicChannelTitle(root);
+      const chat = _publicChannelTitle(sub, true);
       return `${resource} → ${chat}`;
     }
     const root = _findRootChannel(key);
-    return root?.title || _humanizeChannelKey(key);
+    return _publicChannelTitle(root);
   }
 
   function _channelInputPlaceholder(title) {
@@ -1926,26 +2159,64 @@ const channelsMgr = (() => {
     await _openChannel(channelKey);
   }
 
+  async function _readChannelList(url, field) {
+    const response = await fetch(url);
+    if (!response.ok) throw new Error('channel_read_failed');
+    const data = await response.json();
+    if (!data || data.success === false || data.error != null || !Array.isArray(data[field])) {
+      throw new Error('channel_read_invalid');
+    }
+    return data;
+  }
+
+  function _readErrorHtml(field, previous = false) {
+    const message = field === 'channels'
+      ? _sidebarUiText('channels.load_error', 'Не удалось загрузить каналы. Попробуйте ещё раз.')
+      : field === 'subchannels'
+      ? _sidebarUiText('channels.subchannels_error', 'Не удалось загрузить подканалы. Попробуйте ещё раз.')
+      : _sidebarUiText('channels.messages_error', 'Не удалось загрузить сообщения. Попробуйте ещё раз.');
+    const cached = previous ? `<br>${esc(_sidebarUiText('channels.previous_list', 'Показан предыдущий список.'))}` : '';
+    const variant = field === 'messages' ? 'sidebar-notice-muted' : 'sidebar-notice-muted-body';
+    return `<div class="${variant} channel-read-error">
+      <div role="alert">${esc(message)}${cached}</div>
+      <button class="btn" type="button" data-channel-retry>${esc(_sidebarUiText('channels.retry', 'Повторить'))}</button>
+    </div>`;
+  }
+
+  function _showReadError(target, field, retry) {
+    target.innerHTML = _readErrorHtml(field);
+    target.querySelector('[data-channel-retry]').addEventListener('click', async event => {
+      event.currentTarget.disabled = true;
+      await retry();
+    });
+  }
+
   async function load() {
     const list = document.getElementById('channelMgrList');
     if (!list) return;
+    const request = ++_listRequest;
     try {
       const cat = document.getElementById('channelCategoryFilter')?.value || '';
       const url = '/api/channels' + (cat ? '?category=' + encodeURIComponent(cat) : '');
       const [chRes, connRes] = await Promise.all([
-        fetch(url).then(r => r.json()),
+        _readChannelList(url, 'channels'),
         fetch('/api/channels/connection_status').then(r => r.json()).catch(() => ({})),
       ]);
+      if (request !== _listRequest) return;
       const items = chRes.channels || [];
       _rootChannels = items;
       const connMap = {};
-      for (const cs of (connRes.channels || [])) connMap[cs.channel_key] = cs.connection_status;
+      for (const cs of (Array.isArray(connRes?.channels) ? connRes.channels : [])) {
+        if (cs) connMap[cs.channel_key] = cs.connection_status;
+      }
 
       const liveKeys = new Set(items.map(ch => String(ch.channel_key || '')));
       for (const key of [..._subchannelSyncMarks.keys()]) {
         if (!liveKeys.has(key)) {
           _subchannelSyncMarks.delete(key);
           _subchannels.delete(key);
+          _subchannelErrors.delete(key);
+          _subchannelRequests.delete(key);
         }
       }
       for (const ch of items) {
@@ -1954,6 +2225,8 @@ const channelsMgr = (() => {
         const prevMark = _subchannelSyncMarks.get(key);
         if (prevMark !== syncMark) {
           _subchannels.delete(key);
+          _subchannelErrors.delete(key);
+          _subchannelRequests.delete(key);
           _subchannelSyncMarks.set(key, syncMark);
         }
       }
@@ -1962,15 +2235,18 @@ const channelsMgr = (() => {
           .filter(ch => _expanded.has(ch.channel_key) && !_subchannels.has(ch.channel_key))
           .map(ch => _loadSubchannels(ch.channel_key))
       );
+      if (request !== _listRequest) return;
 
       if (!items.length) {
-        list.innerHTML = `<div style="color:var(--text-faint);font-size:13px;padding:12px">${_sidebarUiText('channels.none', 'Нет каналов')}</div>`;
+        list.innerHTML = `<div class="sidebar-notice-muted-body">${_sidebarUiText('channels.none', 'Нет каналов')}</div>`;
         return;
       }
 
       const groups = new Map();
       for (const ch of items) {
-        const g = ch.category || 'resources';
+        const connectionStatus = connMap[ch.channel_key];
+        const g = connectionStatus === 'ok' || connectionStatus === 'configured'
+          ? 'connected' : (ch.category || 'resources');
         if (!groups.has(g)) groups.set(g, []);
         groups.get(g).push(ch);
       }
@@ -1978,11 +2254,11 @@ const channelsMgr = (() => {
       let html = '';
       for (const [gkey, chans] of groups) {
         const orderedChans = [...chans].sort(_compareChannelEntries);
-        html += `<div class="channel-group-title">${esc(_catLabel(gkey))}</div>`;
+        const groupTitle = gkey === 'connected'
+          ? _sidebarUiText('channels.connected_group', '') : _catLabel(gkey);
+        html += `<div class="channel-group-title"><span>${esc(groupTitle)}</span><button class="channel-add-btn" type="button">${esc(_sidebarUiText('channels.add_channel', '+ Канал'))}</button></div>`;
         html += orderedChans.map(ch => {
-          const chCategory = ch.category || 'resources';
-          const icon  = esc(_channelListIcon(ch, chCategory));
-          const title = esc(ch.title || ch.channel_key);
+          const title = esc(_publicChannelTitle(ch));
           const preview = _channelPreviewText(ch.last_message_preview || ch.description || '', 80);
           const unread = ch.unread > 0 ? `<span class="channel-unread">${ch.unread}</span>` : '';
           const pinned = ch.pinned ? _sidebarUiText('channels.pinned_prefix', '📌 ') : '';
@@ -1992,14 +2268,18 @@ const channelsMgr = (() => {
           const active = ch.channel_key === _activeKey ? ' active' : '';
           return `<div class="channel-root">
             <div class="item-card channel-item${active}" data-ch="${esc(ch.channel_key)}" data-root="1">
-              <div class="item-title">${expander}${pinned}${icon} ${title}${unread}${dot}</div>
-              ${preview ? `<div class="item-meta">${preview}</div>` : ''}
+              ${expander}<span class="channel-root-icon" aria-hidden="true"></span>
+              <span class="channel-row-copy"><span class="item-title">${pinned}${title}${dot}</span>
+              ${preview ? `<span class="item-meta">${preview}</span>` : ''}</span>${unread}
             </div>
             ${_renderSubchannels(ch.channel_key)}
           </div>`;
         }).join('');
       }
       list.innerHTML = html;
+      list.querySelectorAll('.channel-add-btn').forEach(button => {
+        button.addEventListener('click', openAddChannelWizard);
+      });
 
       requestAnimationFrame(() => {
         list.querySelectorAll('.subchannel-list[data-parent-ch]').forEach(scroller => {
@@ -2014,6 +2294,17 @@ const channelsMgr = (() => {
           evt.preventDefault();
           evt.stopPropagation();
           await _toggleChannel(el.dataset.toggle);
+        });
+      });
+
+      list.querySelectorAll('.subchannel-list [data-channel-retry]').forEach(button => {
+        button.addEventListener('click', async event => {
+          event.preventDefault();
+          event.stopPropagation();
+          button.disabled = true;
+          const key = button.closest('.subchannel-list').dataset.parentCh;
+          await _loadSubchannels(key, true);
+          await load();
         });
       });
 
@@ -2034,19 +2325,43 @@ const channelsMgr = (() => {
           _openChannel(_activeKey);
         });
       });
-    } catch(e) {
-      list.innerHTML = _sidebarInlineError(_sidebarUiError(e.message), 'color:var(--text-faint);font-size:13px;padding:12px');
+    } catch (_) {
+      if (request === _listRequest) _showReadError(list, 'channels', load);
     }
   }
 
+  function _syncComposer() {
+    if (typeof _activeChannelKey === 'undefined' || !_activeChannelKey) return;
+    const button = document.getElementById('sendBtn');
+    const hint = document.getElementById('inputHint');
+    if (!button) return;
+    if (!_composerChrome) _composerChrome = {
+      html: button.innerHTML, title: button.title,
+      label: button.getAttribute('aria-label'), hint: hint?.textContent || '',
+      placeholder: document.getElementById('input')?.placeholder || '',
+    };
+    const label = _sidebarUiText('channels.approve_send', 'Одобрить отправку');
+    button.textContent = label;
+    button.title = label;
+    button.setAttribute('aria-label', label);
+    button.disabled = !_activeChannelCanSend;
+    button.classList.remove('processing');
+    if (hint) hint.textContent = _sidebarUiText('channels.send_hint', 'Enter — одобрить отправку · Shift+Enter — перенос');
+  }
+
   function _enterChannelView(key, title, canSend) {
+    if (typeof workspaceMgr !== 'undefined') workspaceMgr.setComposerContext(key);
+    // workspaceMgr observes the active channel while syncing its placeholder.
+    // Set it before opening the workspace.
+    _activeChannelKey = key;
+    _activeChannelCanSend = !!canSend;
+    _syncComposer();
     if (typeof workspaceMgr !== 'undefined' && workspaceMgr.open) {
       workspaceMgr.open('channels');
     }
-    _activeChannelKey = key;
-    _activeChannelCanSend = !!canSend;
     const messages = document.getElementById('messages');
     if (messages) {
+      messages.classList.add('channel-thread');
       messages.classList.remove('telegram-thread');
       messages.querySelectorAll('.feed-entry, .bg-live-entry, .bg-done-entry').forEach(el => el.remove());
     }
@@ -2054,6 +2369,7 @@ const channelsMgr = (() => {
     // Hide or adapt the chat input
     const inputArea = document.querySelector('.input-area');
     if (inputArea) {
+      inputArea.classList.add('channel-composer');
       if (canSend) {
         // Keep input visible — repurpose it for channel messaging
         inputArea.style.display = '';
@@ -2066,22 +2382,57 @@ const channelsMgr = (() => {
     // Show channel header in overlay controls
     const overlay = document.getElementById('chatOverlayControls');
     if (overlay) {
+      const {sub, parentKey} = _findSubchannel(key);
+      const conversationTitle = sub ? _publicChannelTitle(sub, true) : headerTitle;
+      const parentTitle = parentKey ? _publicChannelTitle(_findRootChannel(parentKey)) : '';
+      const initial = Array.from(String(conversationTitle).trim())[0] || '';
       overlay.innerHTML = `<div class="channel-view-header">
         <button class="channel-close-btn" id="channelCloseBtn">← ${_sidebarUiText('channels.back_to_chat', 'Лента')}</button>
-        <span class="channel-view-title">${esc(headerTitle)}</span>
+        <span class="channel-view-avatar" aria-hidden="true">${esc(initial)}</span>
+        <span class="channel-view-title">${esc(conversationTitle)}</span>
+        ${parentTitle ? `<span class="channel-view-chip">${esc(parentTitle)}</span>` : ''}
+        ${!canSend ? `<span class="channel-flag readonly">${esc(_sidebarUiText('channels.read_only', 'Только чтение'))}</span>` : ''}
       </div>`;
-      document.getElementById('channelCloseBtn')?.addEventListener('click', _exitChannelView);
+      document.getElementById('channelCloseBtn')?.addEventListener('click', () => {
+        if (typeof workspaceMgr !== 'undefined' && workspaceMgr.open) {
+          workspaceMgr.open('chat');
+        } else {
+          _exitChannelView();
+        }
+      });
     }
   }
 
   function _exitChannelView() {
+    if (!_activeChannelKey) return;
+    ++_channelRequest;
+    if (typeof workspaceMgr !== 'undefined') workspaceMgr.setComposerContext();
     _activeChannelKey = null;
     _activeChannelCanSend = false;
+    const button = document.getElementById('sendBtn');
+    if (button && _composerChrome) {
+      button.innerHTML = _composerChrome.html;
+      button.title = _composerChrome.title;
+      if (_composerChrome.label === null) button.removeAttribute('aria-label');
+      else button.setAttribute('aria-label', _composerChrome.label);
+      button.disabled = false;
+      const hint = document.getElementById('inputHint');
+      if (hint) hint.textContent = _composerChrome.hint;
+    }
+    const chatPlaceholder = _composerChrome?.placeholder;
+    _composerChrome = null;
+    if (typeof applyComposerSendButtonState === 'function') {
+      applyComposerSendButtonState(typeof streaming !== 'undefined' && streaming ? 'processing' : 'idle');
+    }
     // Restore chat input
     const inputArea = document.querySelector('.input-area');
-    if (inputArea) inputArea.style.display = '';
+    if (inputArea) {
+      inputArea.style.display = '';
+      inputArea.classList.remove('channel-composer');
+    }
+    document.getElementById('messages')?.classList.remove('channel-thread', 'telegram-thread');
     const inp = document.getElementById('input');
-    if (inp) inp.placeholder = 'Напишите сообщение…';
+    if (inp && chatPlaceholder !== undefined) inp.placeholder = chatPlaceholder;
     // Clear channel header
     const overlay = document.getElementById('chatOverlayControls');
     if (overlay) overlay.innerHTML = '';
@@ -2094,8 +2445,12 @@ const channelsMgr = (() => {
   }
 
   async function _openChannel(key) {
-    try { await fetch(`/api/channels/${encodeURIComponent(key)}/read`, {method:'POST'}); } catch(_) {}
-    if (key === 'koan:self') { _exitChannelView(); return; }
+    if (key === 'koan:self') {
+      if (typeof workspaceMgr !== 'undefined') workspaceMgr.open('chat');
+      else _exitChannelView();
+      return;
+    }
+    const request = ++_channelRequest;
     const messages = document.getElementById('messages');
     const channelList = document.querySelector('.sidebar-scroll') || document.getElementById('channelMgrList');
     const preservedScrollTop = channelList ? channelList.scrollTop : 0;
@@ -2105,17 +2460,18 @@ const channelsMgr = (() => {
     const isReadonly = subInfo?.is_readonly ?? false;
     const caps = subInfo?.capabilities || {};
     // can_send defaults to true if not readonly (mirrors server logic)
-    const canSend = !isReadonly && (caps.can_send !== false);
-    const headerTitle = subInfo?.title
-      ? _channelHeaderTitle(key)
-      : (_findRootChannel(key)?.title || _channelHeaderTitle(key));
+    const canSend = !isReadonly && subInfo?.can_send !== false && caps.can_send !== false;
+    const headerTitle = _channelHeaderTitle(key);
     _enterChannelView(key, headerTitle, canSend);
-    messages.innerHTML = `<div style="color:var(--text-faint);padding:12px">${_sidebarUiText('channels.loading_messages', 'Загрузка…')}</div>`;
+    messages.innerHTML = `<div class="sidebar-notice-muted">${_sidebarUiText('channels.loading_messages', 'Загрузка…')}</div>`;
+    try { await fetch(`/api/channels/${encodeURIComponent(key)}/read`, {method:'POST'}); } catch(_) {}
+    if (request !== _channelRequest) return;
     try {
       const [res, actions] = await Promise.all([
-        fetch(`/api/channels/${encodeURIComponent(key)}/messages?limit=50`).then(r => r.json()),
+        _readChannelList(`/api/channels/${encodeURIComponent(key)}/messages?limit=50`, 'messages'),
         _isKnownSubchannel(key) ? _fetchSubchannelActions(key) : Promise.resolve(null),
       ]);
+      if (request !== _channelRequest) return;
       const isTelegram = _isTelegramChannel(key);
       messages.classList.toggle('telegram-thread', isTelegram);
       const msgs = [...(res.messages || [])].sort((left, right) => {
@@ -2124,7 +2480,9 @@ const channelsMgr = (() => {
         return _toNumber(left?.id || 0, 0) - _toNumber(right?.id || 0, 0);
       });
       if (!msgs.length) {
-        messages.innerHTML = `${_renderActionBar(actions)}<div class="channel-empty-state">${esc(_sidebarUiText('channels.empty_messages', 'Здесь появятся сообщения. Напишите первое сообщение ниже.'))}</div>`;
+        messages.innerHTML = `${_renderActionBar(actions)}<div class="channel-empty-state">${esc(canSend
+          ? _sidebarUiText('channels.empty_messages', 'Здесь появятся сообщения. Напишите первое сообщение ниже.')
+          : _sidebarUiText('channels.empty_messages_readonly', 'Здесь появятся сообщения.'))}</div>`;
         messages.querySelectorAll('.channel-action-btn[data-action]').forEach(btn => {
           btn.addEventListener('click', async () => {
             await _runSubchannelAction(key, btn.dataset.action);
@@ -2132,9 +2490,7 @@ const channelsMgr = (() => {
         });
         return;
       }
-      messages.innerHTML = _renderActionBar(actions) + msgs.map(m => (
-        isTelegram ? _renderTelegramMessage(actions, m) : _renderGenericChannelMessage(actions, m)
-      )).join('');
+      messages.innerHTML = _renderActionBar(actions) + _renderChannelTimeline(msgs, actions, isTelegram);
       messages.querySelectorAll('.channel-action-btn[data-action]').forEach(btn => {
         btn.addEventListener('click', async (evt) => {
           evt.preventDefault();
@@ -2150,11 +2506,13 @@ const channelsMgr = (() => {
       await load();
       if (channelList) {
         requestAnimationFrame(() => {
-          channelList.scrollTop = preservedScrollTop;
+          if (request === _channelRequest) channelList.scrollTop = preservedScrollTop;
         });
       }
-    } catch(e) {
-      messages.innerHTML = _sidebarInlineError(_sidebarUiError(e.message), 'color:var(--text-faint);padding:12px');
+    } catch (_) {
+      if (request === _channelRequest) {
+        _showReadError(messages, 'messages', () => _openChannel(key));
+      }
     }
   }
 
@@ -2162,9 +2520,12 @@ const channelsMgr = (() => {
     if (typeof onboardingMgr !== 'undefined' && typeof onboardingMgr.openPanel === 'function') {
       onboardingMgr.wizardStep = 2;
       onboardingMgr.openPanel();
+      if (!onboardingMgr.state) onboardingMgr.load();
+      if (typeof connectionMgr !== 'undefined') connectionMgr.load();
       return;
     }
-    if (typeof connectionMgr !== 'undefined' && typeof switchTab === 'function') {
+    if (typeof connectionMgr !== 'undefined' && typeof switchTab === 'function'
+        && typeof isUiDeveloperToolsEnabled === 'function' && isUiDeveloperToolsEnabled()) {
       switchTab('connections');
       if (typeof connectionMgr.load === 'function') connectionMgr.load();
     }
@@ -2174,8 +2535,9 @@ const channelsMgr = (() => {
     load,
     openChannel: _openChannel,
     openAddChannelWizard,
-    activeChannelKey: () => _activeChannelKey,
+    activeChannelKey: () => typeof _activeChannelKey === 'undefined' ? null : _activeChannelKey,
     exitChannelView: _exitChannelView,
+    syncComposer: _syncComposer,
   };
 })();
 

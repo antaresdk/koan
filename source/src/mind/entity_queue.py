@@ -23,6 +23,8 @@ Usage:
 from __future__ import annotations
 
 import threading
+import operator
+import time
 from typing import Any, Optional
 
 from concurrency import ConcurrentModificationError, check_max_concurrent
@@ -36,6 +38,98 @@ STATUS_ACTIVE = "executing"
 STATUS_DONE = "done"
 STATUS_FAILED = "failed"
 STATUS_PAUSED = "cancelled"
+
+
+class _OwnedQueueLock:
+    """Private nonreentrant queue lock with coherent ownership snapshots.
+
+    Metadata contention may conservatively fail nonblocking acquisition and is
+    charged to finite waits. Release may serialize. Cross-thread release is
+    supported; a snapshot is a preflight fact, never a replacement for acquire.
+    """
+    CURRENT = 'current'
+    OTHER_OR_FREE = 'other_or_free'
+    BUSY = 'busy'
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._metadata = threading.Lock()
+        self._owner = None
+
+    def acquire(self, blocking=True, timeout=-1):
+        # Native parsing can invoke __index__; complete it outside metadata.
+        blocking = bool(blocking)
+        probe = threading.Lock()
+        timeout = (float.__float__(timeout) if isinstance(timeout, float)
+                   else operator.index(timeout))
+        probe.acquire(blocking, timeout)  # Native timeout/error/overflow rules.
+        probe.release()
+        if not blocking or timeout == 0:
+            return self._acquire_once()
+        deadline = None if timeout == -1 else time.monotonic() + timeout
+        return self.acquire_until(deadline)
+
+    def _acquire_once(self):
+        if not self._metadata.acquire(False):
+            return False
+        try:
+            if not self._lock.acquire(False):
+                return False
+            self._owner = threading.get_ident()
+            return True
+        finally:
+            self._metadata.release()
+
+    def acquire_until(self, deadline):
+        """Trusted builtin absolute monotonic deadline, including metadata waits."""
+        while True:
+            remaining = None if deadline is None else deadline - time.monotonic()
+            if remaining is not None and remaining <= 0:
+                return False
+            acquired = (self._metadata.acquire() if remaining is None
+                        else self._metadata.acquire(timeout=remaining))
+            if not acquired:
+                return False
+            try:
+                if deadline is not None and time.monotonic() >= deadline:
+                    return False
+                if self._lock.acquire(False):
+                    self._owner = threading.get_ident()
+                    return True
+            finally:
+                self._metadata.release()
+            remaining = None if deadline is None else deadline - time.monotonic()
+            if remaining is not None and remaining <= 0:
+                return False
+            time.sleep(.001 if remaining is None else min(.001, remaining))
+
+    def release(self):
+        with self._metadata:
+            self._lock.release()
+            self._owner = None
+
+    def locked(self):
+        return self._lock.locked()
+
+    def owned_by_current(self):
+        state = self.ownership_snapshot()
+        if state == self.BUSY:
+            raise RuntimeError('Queue ownership metadata unavailable')
+        return state == self.CURRENT
+
+    def ownership_snapshot(self):
+        if not self._metadata.acquire(False):
+            return self.BUSY
+        try:
+            return self.CURRENT if self._owner == threading.get_ident() else self.OTHER_OR_FREE
+        finally:
+            self._metadata.release()
+
+    def __enter__(self):
+        return self.acquire()
+
+    def __exit__(self, *args):
+        self.release()
 
 
 class EntityQueue:
@@ -74,7 +168,7 @@ class EntityQueue:
         self._type_id = type_id
         self._max_completed = max_completed
         self._max_concurrent = max_concurrent
-        self._lock = threading.Lock()
+        self._lock = _OwnedQueueLock()
 
         # Override from registry if available
         if registry is not None:

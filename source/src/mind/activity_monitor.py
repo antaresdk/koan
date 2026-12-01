@@ -98,6 +98,83 @@ def _is_foreground_fullscreen() -> bool:
         return False
 
 
+def _foreground_window_rect(hwnd: int) -> Optional[tuple]:
+    """Видимые границы окна в пикселях экрана: (x, y, w, h) или None.
+
+    Сначала DWM extended frame bounds (без невидимой рамки в ~7px, за которой
+    видны соседние окна), затем GetWindowRect как запасной путь. Результат
+    обрезается по границам виртуального экрана: у развёрнутого окна rect
+    выходит за монитор.
+    """
+    user32 = ctypes.windll.user32
+    rect = ctypes.wintypes.RECT()
+    got = False
+    try:
+        dwmapi = ctypes.windll.dwmapi
+        DWMWA_EXTENDED_FRAME_BOUNDS = 9
+        hr = dwmapi.DwmGetWindowAttribute(
+            ctypes.wintypes.HWND(hwnd),
+            ctypes.wintypes.DWORD(DWMWA_EXTENDED_FRAME_BOUNDS),
+            ctypes.byref(rect),
+            ctypes.sizeof(rect),
+        )
+        got = hr == 0
+    except Exception:
+        got = False
+    if not got:
+        if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+            return None
+    # Виртуальный экран: SM_XVIRTUALSCREEN=76, SM_YVIRTUALSCREEN=77,
+    # SM_CXVIRTUALSCREEN=78, SM_CYVIRTUALSCREEN=79.
+    vx = int(user32.GetSystemMetrics(76))
+    vy = int(user32.GetSystemMetrics(77))
+    vw = int(user32.GetSystemMetrics(78))
+    vh = int(user32.GetSystemMetrics(79))
+    left = max(int(rect.left), vx)
+    top = max(int(rect.top), vy)
+    right = min(int(rect.right), vx + vw) if vw > 0 else int(rect.right)
+    bottom = min(int(rect.bottom), vy + vh) if vh > 0 else int(rect.bottom)
+    w = right - left
+    h = bottom - top
+    if w <= 0 or h <= 0:
+        return None
+    return (left, top, w, h)
+
+
+def get_foreground_window_frame() -> Dict[str, Any]:
+    """Активное окно вместе с его видимыми границами (Windows only).
+
+    Возвращает {"title", "process", "pid", "rect"}; `rect` — (x, y, w, h)
+    в пикселях экрана либо None, если окна нет, оно свёрнуто или границы
+    не читаются. Пиксельное пространство то же, что у mss: перед чтением
+    процесс объявляется DPI-aware (mss делает то же при первом захвате),
+    иначе при масштабе >100% rect пришёл бы в логических координатах.
+    """
+    empty: Dict[str, Any] = {"title": "", "process": "", "pid": 0, "rect": None}
+    try:
+        user32 = ctypes.windll.user32
+        try:
+            user32.SetProcessDPIAware()
+        except Exception:
+            pass
+        hwnd = user32.GetForegroundWindow()
+        if not hwnd:
+            return empty
+        if not user32.IsWindowVisible(hwnd) or user32.IsIconic(hwnd):
+            return empty
+        info = _get_foreground_window_info()
+        if int(info.get("pid") or 0) <= 0 and not info.get("title"):
+            return empty
+        if user32.GetForegroundWindow() != hwnd:
+            # Фокус ушёл между двумя чтениями — кадр не тот, что описан.
+            return empty
+        frame = dict(info)
+        frame["rect"] = _foreground_window_rect(hwnd)
+        return frame
+    except Exception:
+        return empty
+
+
 # ─── Классификация активности по нажатиям ───
 
 # Клавиши навигации (не набор текста)
@@ -172,6 +249,7 @@ class KoanActivityMonitor:
 
     AGGREGATE_INTERVAL = 30    # Агрегация каждые N секунд
     MAX_EVENTS = 200           # Максимум хранимых событий
+    _PAUSE_THRESHOLD = 60
     WINDOW_POLL_INTERVAL = 2   # Опрос активного окна каждые N секунд
     DIGEST_EVENTS = 40         # Событий для генерации дайджеста
 
@@ -211,7 +289,6 @@ class KoanActivityMonitor:
 
         # Паузы (нет активности > 60 сек)
         self._last_input_time = time.time()
-        self._PAUSE_THRESHOLD = 60  # секунд без ввода = пауза
 
         # Состояние мыши для polling (Win32 GetAsyncKeyState вместо pynput hooks)
         self._prev_lbutton = False
@@ -225,58 +302,8 @@ class KoanActivityMonitor:
         self._fullscreen_callback = None       # Callback при смене состояния
         self._FULLSCREEN_DEBOUNCE = 2          # Нужно N подряд одинаковых poll'ов для переключения
 
-        # ── Signal window (autonomy phase 1) ──
-        # Опциональная подписка на короткоживущий буфер сырых сигналов.
-        # Подключается извне через attach_signal_window(); сам монитор
-        # остаётся работоспособным и без него (additive wiring).
-        self._signal_window = None  # type: Optional[Any]
-        self._signal_device_id = "host"
-
-        # ── RG-7 host emitter (resource graph) ──
-        # Подключается извне через attach_rg7_emitter(callable); при
-        # window switch вызывает callable(process, title) для записи
-        # device/application/surface нод хоста в граф ресурсов.
-        self._rg7_emitter = None  # type: Optional[Any]
-
         log.ok("activity_monitor", "Монитор активности создан")
 
-    # ═══════════════════════════════════════════
-    #  Signal window wiring (autonomy)
-    # ═══════════════════════════════════════════
-
-    def attach_signal_window(self, signal_window, *, device_id: str = "host") -> None:
-        """Подписать монитор на запись событий в SignalWindow.
-
-        Передаём None чтобы отключить запись. Все вызовы write обёрнуты
-        в try/except — отказ буфера никогда не должен ломать hot path
-        активности пользователя.
-        """
-        self._signal_window = signal_window
-        self._signal_device_id = device_id
-
-    def attach_rg7_emitter(self, emitter) -> None:
-        """Подписать монитор на RG-7 host emitter.
-
-        emitter — callable(process: str, title: str) или None.
-        Вызывается при каждом window switch. Все исключения глотаются.
-        """
-        self._rg7_emitter = emitter
-
-    def _emit_signal(self, kind: str, payload: Dict[str, Any]) -> None:
-        sw = self._signal_window
-        if sw is None:
-            return
-        try:
-            sw.write(
-                kind=kind,
-                ts=time.time(),
-                source_device_id=self._signal_device_id,
-                payload=payload,
-                provenance={"emitter": "activity_monitor"},
-            )
-        except Exception:
-            # Hot path: никаких исключений наружу.
-            pass
 
     # ═══════════════════════════════════════════
     #  Управление
@@ -444,11 +471,6 @@ class KoanActivityMonitor:
                         except Exception as e:
                             log.warn("activity_monitor",
                                      f"Fullscreen callback error: {e}")
-                    self._emit_signal("system_event", {
-                        "event_type": "fullscreen_changed",
-                        "fullscreen": current,
-                        "process": self._current_process,
-                    })
             else:
                 # Совпадает — сброс дебаунса
                 self._fullscreen_debounce = 0
@@ -471,24 +493,6 @@ class KoanActivityMonitor:
                 self._buf_nav += 1
             elif key_str not in _MODIFIER_KEYS:
                 self._buf_keys += 1
-
-        # Сигнал в SignalWindow: только класс события (nav/text/mod), без символа.
-        if self._signal_window is not None:
-            if key_str in _NAV_KEYS:
-                key_class = "nav"
-            elif key_str in _MODIFIER_KEYS:
-                key_class = "modifier"
-            else:
-                key_class = "text"
-            self._emit_signal(
-                "key_event",
-                {
-                    "event_type": "key_press",
-                    "key_class": key_class,
-                    "process": self._current_process,
-                    "window_title": (self._current_window or "")[:80],
-                },
-            )
 
     # _on_mouse_click / _on_mouse_scroll — УДАЛЕНЫ.
     # Мышь отслеживается через Win32 GetAsyncKeyState в _poll_mouse_state()
@@ -514,22 +518,10 @@ class KoanActivityMonitor:
             clicks = 0
             if lb and not self._prev_lbutton:
                 clicks += 1
-                self._emit_signal("mouse_event", {
-                    "event_type": "click", "button": "left",
-                    "process": self._current_process,
-                })
             if rb and not self._prev_rbutton:
                 clicks += 1
-                self._emit_signal("mouse_event", {
-                    "event_type": "click", "button": "right",
-                    "process": self._current_process,
-                })
             if mb and not self._prev_mbutton:
                 clicks += 1
-                self._emit_signal("mouse_event", {
-                    "event_type": "click", "button": "middle",
-                    "process": self._current_process,
-                })
 
             self._prev_lbutton = lb
             self._prev_rbutton = rb
@@ -585,29 +577,6 @@ class KoanActivityMonitor:
                         self._window_switches.append(switch)
                         if len(self._window_switches) > self._MAX_SWITCHES:
                             self._window_switches = self._window_switches[-self._MAX_SWITCHES:]
-                        self._emit_signal("system_event", {
-                            "event_type": "window_switch",
-                            "from_title": old[:80],
-                            "to_title": new_title[:80],
-                            "process": new_process,
-                        })
-                        # RG-7: feed resource graph (host)
-                        emitter = self._rg7_emitter
-                        if emitter is not None:
-                            try:
-                                emitter(new_process, new_title)
-                            except Exception:
-                                pass
-                elif not self._current_window and new_title:
-                    self._current_window = new_title
-                    self._current_process = new_process
-                    # RG-7: первое определение тоже шлём
-                    emitter = self._rg7_emitter
-                    if emitter is not None:
-                        try:
-                            emitter(new_process, new_title)
-                        except Exception:
-                            pass
 
             except Exception:
                 pass
@@ -676,7 +645,19 @@ class KoanActivityMonitor:
 
     def is_user_idle(self) -> bool:
         """Пользователь бездействует (нет ввода > PAUSE_THRESHOLD секунд)."""
-        return (time.time() - self._last_input_time) > self._PAUSE_THRESHOLD
+        return self._idle_for(self.seconds_since_last_input())
+
+    @classmethod
+    def _idle_for(cls, seconds):
+        return seconds > cls._PAUSE_THRESHOLD
+
+    @classmethod
+    def session_is_user_idle(cls):
+        """Use the same idle policy in a child without starting input listeners."""
+        from mind.recorder.input_hooks import last_input_tick, tick_now
+
+        last = last_input_tick()
+        return bool(last) and cls._idle_for(((tick_now() - last) & 0xffffffff) / 1000)
 
     def seconds_since_last_input(self) -> float:
         """Секунд с последнего ввода."""

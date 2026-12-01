@@ -21,9 +21,9 @@ from .constants import (
     MODE_REFLECT, MODE_TASK, MODE_REVIEW, MODE_HOUSEKEEP, MODE_AUDIT,
     MODE_REBALANCE, MODE_CONTEXT_PROCESS, MODE_LEARN, MODE_DIGEST,
     MODE_KNOWLEDGE_PROCESS, MODE_SELF_REVIEW, MODE_RESEARCH,
-    MODE_STRATEGY, MODE_RESOURCE_GRAPH_TASK,
+    MODE_STRATEGY,
     MODE_CHANNEL_SYNC,
-    MODE_DEVICE_LEARN, MODE_RESOURCE_LEARN, MODE_DEVICE_PATTERNS,
+    MODE_DEVICE_LEARN, MODE_DEVICE_PATTERNS,
     BALANCE_LIGHT, BALANCE_HEAVY, BALANCE_OVERLOAD,
     REBALANCE_INTERVAL,
     DEFAULT_BALANCE_WEIGHTS, DEFAULT_QUEUE_ORDER,
@@ -72,7 +72,12 @@ class CognitiveBalancer:
     UNREVIEWED_BOOST_THRESHOLD = 5
 
     # Режимы, получающие QueueAdapter вместо ModeState
-    _QUEUE_MODES = {MODE_TASK, MODE_RESOURCE_GRAPH_TASK, MODE_REVIEW, MODE_CONTEXT_PROCESS, MODE_RESEARCH}
+    _QUEUE_MODES = {MODE_TASK, MODE_REVIEW, MODE_CONTEXT_PROCESS, MODE_RESEARCH}
+
+    # Режимы, вышедшие из balancer: их записи в _balance.json пропускаются.
+    # monitor живёт в MechanicalScheduler; resource_learn и resource_graph_task
+    # сняты вместе со старым графом ресурсов (ГР-13).
+    _RETIRED_MODES = frozenset({"monitor", "resource_learn", "resource_graph_task"})
 
     # Конфиг JSON-файлов для queue-режимов (Stack-based)
     _ITEMS_CONFIG: Dict[str, Dict[str, str]] = {
@@ -105,6 +110,8 @@ class CognitiveBalancer:
 
         # Флаг: последний выбранный режим был для user-задачи
         self._last_was_user_task = False
+        # Флаг: последний выбранный режим назначен force_next_mode
+        self._last_was_forced = False
 
         # Двухмодельная структура: mode → profile_key (персистентная)
         self.mode_models: Dict[str, str] = {}
@@ -128,6 +135,7 @@ class CognitiveBalancer:
 
         # Показывать developer/debug-панели в GUI.
         self.show_developer_tools: bool = False
+        self.graph_recognition_dev_model: str = "settings"
 
         # Стиль агента: "focused" | "balanced" | "research" (персистентный)
         self.agent_style: str = "balanced"
@@ -331,6 +339,7 @@ class CognitiveBalancer:
         Далее: взвешенный выбор по порядку _queue_order.
         """
         # ── Приоритет №-1: принудительный режим ──
+        self._last_was_forced = False
         if self._forced_next_mode:
             forced = self._forced_next_mode
             self._forced_next_mode = ""
@@ -338,11 +347,11 @@ class CognitiveBalancer:
             if stack and stack.enabled:
                 log.action("stacks",
                     f"Режим: {stack.icon} {forced} (ПРИНУДИТЕЛЬНЫЙ)")
+                self._last_was_forced = True
                 return forced
 
         # ── Приоритет №0: пользовательские задачи (абсолютный приоритет) ──
         task_st = self._stacks.get(MODE_TASK)
-        resource_graph_task_st = self._stacks.get(MODE_RESOURCE_GRAPH_TASK)
         if task_st and task_st.pending_by_source("user") > 0:  # type: ignore[union-attr]
             _user_count = task_st.pending_by_source("user")  # type: ignore[union-attr]
             log.action("stacks",
@@ -381,9 +390,7 @@ class CognitiveBalancer:
             return MODE_AUDIT
 
         housekeep = self._stacks.get(MODE_HOUSEKEEP)
-        total_pending = (task_st.pending if task_st else 0) + (
-            resource_graph_task_st.pending if resource_graph_task_st else 0
-        )
+        total_pending = task_st.pending if task_st else 0
         # Гейт total_pending снят: housekeep также запускает autonomy substeps
         # (episode_compressor, gap_detector и др.), которые должны идти периодически
         # независимо от наличия pending-задач. Дедупликация LLM при пустой очереди
@@ -396,7 +403,7 @@ class CognitiveBalancer:
         # ── Приоритет №1.5: прочие периодические (digest, knowledge_process…) ──
         for _pmode in (MODE_STRATEGY, MODE_DIGEST, MODE_KNOWLEDGE_PROCESS, MODE_SELF_REVIEW,
                        MODE_CHANNEL_SYNC,
-                       MODE_DEVICE_LEARN, MODE_RESOURCE_LEARN, MODE_DEVICE_PATTERNS):
+                       MODE_DEVICE_LEARN, MODE_DEVICE_PATTERNS):
             _pstack = self._stacks.get(_pmode)
             if _pstack and _pstack.is_due(self.cycle_counter):
                 log.action("stacks",
@@ -409,11 +416,10 @@ class CognitiveBalancer:
         if (total_pending > 0
                 and self.consecutive_reflects
                 >= self.MAX_CONSECUTIVE_REFLECTS):
-            forced_mode = MODE_TASK if (task_st and task_st.pending > 0) else MODE_RESOURCE_GRAPH_TASK
             log.action("stacks",
-                f"Режим: {forced_mode} (ПРИНУДИТЕЛЬНО — "
+                f"Режим: {MODE_TASK} (ПРИНУДИТЕЛЬНО — "
                 f"{self.consecutive_reflects} размышлений подряд)")
-            return forced_mode
+            return MODE_TASK
 
         # ── Нет работы → reflect / learn / context_process ──
         review_st = self._stacks.get(MODE_REVIEW)
@@ -703,12 +709,9 @@ class CognitiveBalancer:
 
             # Восстанавливаем режимы (без pending_fn)
             stacks_data = data.get("stacks", {})
-            # ── Миграция: фильтруем режимы, вышедшие из balancer (напр. monitor).
-            # Такие режимы живут в других планировщиках (MechanicalScheduler),
-            # а старые записи в _balance.json лишние.
-            _RETIRED_FROM_BALANCER = {"monitor"}
+            # ── Миграция: фильтруем режимы, вышедшие из balancer.
             for mode, sd in stacks_data.items():
-                if mode in _RETIRED_FROM_BALANCER:
+                if mode in self._RETIRED_MODES:
                     continue
                 if mode in self._QUEUE_MODES:
                     self._stacks[mode] = Stack.from_dict(sd)
@@ -717,7 +720,8 @@ class CognitiveBalancer:
 
             # Fallback: старый формат (только weights)
             if not stacks_data:
-                weights = data.get("weights", {})
+                weights = {k: v for k, v in data.get("weights", {}).items()
+                           if k not in self._RETIRED_MODES}
                 valid_modes = set(self._stacks.keys()) | set(DEFAULT_BALANCE_WEIGHTS.keys())
                 if weights and all(k in valid_modes for k in weights):
                     for mode, w in weights.items():
@@ -726,7 +730,7 @@ class CognitiveBalancer:
                         else:
                             self._stacks[mode] = ModeState(mode, weight=w)
 
-            order = data.get("queue_order", [])
+            order = [m for m in data.get("queue_order", []) if m not in self._RETIRED_MODES]
             valid_modes = set(self._stacks.keys()) | set(DEFAULT_BALANCE_WEIGHTS.keys())
             if order and all(m in valid_modes for m in order):
                 missing = [m for m in DEFAULT_QUEUE_ORDER
@@ -764,6 +768,12 @@ class CognitiveBalancer:
                 self.show_resource_learn_activity = data["show_resource_learn_activity"]
             if isinstance(data.get("show_developer_tools"), bool):
                 self.show_developer_tools = data["show_developer_tools"]
+            graph_choice = data.get("graph_recognition_dev_model")
+            if isinstance(graph_choice, str) and (graph_choice in (
+                    "settings", "ollama_qwen", "deepseek_1017", "local_vision_api")
+                    or (graph_choice.startswith("profile:") and graph_choice[8:].strip())):
+                # The policy resolves and validates a configured profile before use.
+                self.graph_recognition_dev_model = graph_choice
 
             # Стиль агента
             saved_style = data.get("agent_style")
@@ -824,6 +834,7 @@ class CognitiveBalancer:
             "auto_rebalance": self.auto_rebalance,
             "show_resource_learn_activity": self.show_resource_learn_activity,
             "show_developer_tools": self.show_developer_tools,
+            "graph_recognition_dev_model": self.graph_recognition_dev_model,
             "agent_style": self.agent_style,
             "copilot_modes": self.copilot_modes,
             "copilot_auto_bridge": self.copilot_auto_bridge,

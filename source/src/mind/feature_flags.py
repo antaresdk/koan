@@ -27,15 +27,14 @@ USE_UNIFIED_CHANNEL = "use_unified_channel"
 
 
 # Autonomy phase 1: включает короткоживущий буфер сырых сигналов
-# (signal_window) и подписку activity_monitor на него. По умолчанию off:
+# (domain services) и подписку activity_monitor на него. По умолчанию off:
 # до полной готовности компрессоров буфер просто наполняется впустую,
 # поэтому держим его выключенным до фазы 2.
-ENABLE_SIGNAL_WINDOW = "enable_signal_window"
 
 
 # Autonomy phase 5–8: включает фоновые автономные шаги модели мира внутри
 # обычного `housekeep`-цикла:
-#   - episode_compressor: сжимает signal_window → episodes (раз в час)
+#   - episode_compressor: сжимает domain services → episodes (раз в час)
 #   - housekeep_world_facts: decay confidence + prune старых неиспользуемых
 #   - gap_detector: сканирует факты, генерирует curiosity_candidates
 #   - inventory_bootstrap: одноразово при первом запуске housekeep
@@ -46,8 +45,7 @@ ENABLE_WORLD_AUTONOMY = "enable_world_autonomy"
 
 # Autonomy phase 9: включает host-only perception processors (low-risk
 # модальности — file_watch и пр.). Каждый процессор пишет события в
-# signal_window под своим kind. По умолчанию off: процессор сам по себе
-# наполнял бы буфер впустую без включённого ENABLE_SIGNAL_WINDOW.
+# domain services под своим kind. По умолчанию off: процессор сам по себе
 ENABLE_PERCEPTION_FILE_WATCH = "enable_perception_file_watch"
 ENABLE_PERCEPTION_SCREEN_VIDEO = "enable_perception_screen_video"
 ENABLE_PERCEPTION_INBOX = "enable_perception_inbox"
@@ -65,14 +63,14 @@ ENABLE_PERCEPTION_CAMERA = "enable_perception_camera"
 # Autonomy phase 11: hardware_health_probe. Превращает модальности в
 # измеряемое состояние (enabled_and_healthy / enabled_but_silent /
 # enabled_but_unavailable / disabled), эмитит hardware_health_event в
-# signal_window и поднимает attention_required при подозрении на hw mute /
+# domain services и поднимает attention_required при подозрении на hw mute /
 # privacy shutter. По умолчанию on — полезен даже без камеры/микрофона
 # (мониторинг состояний других модальностей через тот же state-machine).
 ENABLE_HARDWARE_HEALTH_PROBE = "enable_hardware_health_probe"
 
 # Autonomy phase 12: cross-device fusion. Принимает уже-разобранные remote
 # signal batches и NTP-style clock samples от Relay/Satellite слоя,
-# выравнивает удалённые timestamp'ы и пишет их в общий host signal_window.
+# выравнивает удалённые timestamp'ы и пишет их в общий host domain services.
 # По умолчанию off — включать только когда оператор действительно хочет
 # смешивать remote device activity с host timeline.
 ENABLE_CROSS_DEVICE_FUSION = "enable_cross_device_fusion"
@@ -139,6 +137,7 @@ TELEMETRY_OPT_IN = "telemetry_opt_in"
 # пока GraphIngress / GraphGateway не подключены к runtime полностью.
 # Важно: это infra/runtime migration flags, а не semantic-layer switches.
 GRAPH_INGRESS_ENABLED = "graph_ingress_enabled"
+GRAPH_AUTOBUILD_ENABLED = "graph_autobuild_enabled"
 GRAPH_GATEWAY_ENABLED = "graph_gateway_enabled"
 ASYNC_PROJECTION_ENABLED = "async_projection_enabled"
 GRAPH_INTERNAL_ONLY_ENFORCED = "graph_internal_only_enforced"
@@ -154,11 +153,11 @@ GRAPH_INTERNAL_ONLY_ENFORCED = "graph_internal_only_enforced"
 # какие контуры можно включить/выключить.
 FLAG_REGISTRY: list[dict[str, str]] = [
     {
-        "key": ENABLE_SIGNAL_WINDOW,
-        "category": "perception",
-        "label": "Окно сырых сигналов",
-        "description": "Короткоживущий ring-buffer событий (фаза 1).",
-        "default": "true",
+        "key": GRAPH_AUTOBUILD_ENABLED,
+        "category": "resource_graph",
+        "label": "Разбор записей Signal Timer",
+        "description": "Автоматический разбор завершённых локальных записей и обновление кандидатов графа.",
+        "default": "false",
     },
     {
         "key": ENABLE_WORLD_AUTONOMY,
@@ -371,6 +370,8 @@ class FeatureFlags:
         """
         with self._lock:
             data = self._load()
+            if name == "enable_signal_window":
+                return False  # Retired persisted key cannot activate runtime.
             if name in data:
                 return bool(data[name])
             if name in DEFAULTS:
@@ -379,6 +380,8 @@ class FeatureFlags:
 
     def set(self, name: str, value: bool) -> None:
         """Установить значение флага и сохранить на диск."""
+        if name == "enable_signal_window":
+            raise ValueError("Retired feature flag: enable_signal_window")
         with self._lock:
             data = dict(self._load())
             data[name] = bool(value)
@@ -394,7 +397,7 @@ class FeatureFlags:
         """Вернуть snapshot всех установленных флагов (без _meta)."""
         with self._lock:
             data = self._load()
-            return {k: bool(v) for k, v in data.items() if not k.startswith("_")}
+            return {k: bool(v) for k, v in data.items() if not k.startswith("_") and k != "enable_signal_window"}
 
     def reload(self) -> None:
         """Сбросить in-memory кэш (перечитать с диска при следующем get)."""
@@ -414,9 +417,9 @@ class FeatureFlags:
 # enabled per-flag in their own activation steps, not via the global
 # default. See docs/strategy/MVP_ACTIVATION_PLAN_2026-04-28.md.
 DEFAULTS: Dict[str, bool] = {
+    GRAPH_AUTOBUILD_ENABLED: False,
     # Active MVP layers (opt-out only)
     PERCEPTION_GLOBAL_ENABLED: True,
-    ENABLE_SIGNAL_WINDOW: True,
     ENABLE_WORLD_AUTONOMY: True,
     ENABLE_PERCEPTION_FILE_WATCH: True,
     ENABLE_HARDWARE_HEALTH_PROBE: True,
@@ -424,7 +427,7 @@ DEFAULTS: Dict[str, bool] = {
     UGVL_ENABLED: True,
     PREDICTION_ENABLED: True,
     # Live resource graph (slice D, 2026-05-01): merge satellite signals
-    # into host signal_window so the resource graph closes user→device
+    # into host domain services so the resource graph closes user→device
     # observation loop.
     ENABLE_CROSS_DEVICE_FUSION: True,
     # Heavy / privacy / not-yet-wired (opt-in only)

@@ -31,7 +31,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
 from perception.hardware_health import HardwareHealthProbe, Sample
-from signal_window import SignalEvent, SignalWindow
+
 
 # ── Defaults ─────────────────────────────────────────────────────────────
 
@@ -61,7 +61,9 @@ class CameraProcessor:
     def __init__(
         self,
         *,
-        signal_window: SignalWindow,
+        on_motion,
+        on_person,
+        on_caption,
         motion_fn: Callable[[Any, Any], float],
         enabled: bool = False,
         person_detector_fn: Optional[Callable[[Any], bool]] = None,
@@ -73,7 +75,9 @@ class CameraProcessor:
         motion_threshold: float = DEFAULT_MOTION_THRESHOLD,
         min_interval_sec: float = DEFAULT_MIN_INTERVAL_SEC,
     ) -> None:
-        self._sw = signal_window
+        self._on_motion = on_motion
+        self._on_person = on_person
+        self._on_caption = on_caption
         self._motion_fn = motion_fn
         self._enabled = bool(enabled)
         self._person_fn = person_detector_fn
@@ -212,68 +216,15 @@ class CameraProcessor:
     # ── emit helpers ──
 
     def _emit_motion(self, ts: float, score: float) -> Optional[str]:
-        try:
-            ev = self._sw.write(
-                kind="external_signal",
-                ts=ts,
-                source_device_id=self._device_id,
-                payload={
-                    "event_type": "motion_detected",
-                    "modality": "camera",
-                    "score": round(score, 4),
-                },
-                provenance={"source": "camera_processor"},
-            )
-        except ValueError:
-            return None
-        return _signal_id(ev)
+        return self._on_motion(score=round(score, 4), ts=ts, device_id=self._device_id)
 
     def _emit_caption(self, frame: Any, ts: float) -> Optional[str]:
         if self._caption_fn is None:
             return None
-        try:
-            raw = self._caption_fn(frame)
-        except Exception:
+        caption = self._caption_fn(frame)
+        if not caption:
             return None
-        if not raw:
-            return None
-        if len(raw) > CAPTION_TRUNCATE_CHARS:
-            raw = raw[: CAPTION_TRUNCATE_CHARS - 1] + "…"
-        try:
-            ev = self._sw.write(
-                kind="external_signal",
-                ts=ts,
-                source_device_id=self._device_id,
-                payload={
-                    "event_type": "frame_caption",
-                    "modality": "camera",
-                    "caption": raw,
-                },
-                provenance={"source": "camera_processor"},
-            )
-        except ValueError:
-            return None
-        return _signal_id(ev)
+        return self._on_caption(caption=(str(caption) if len(str(caption)) <= CAPTION_TRUNCATE_CHARS else str(caption)[:CAPTION_TRUNCATE_CHARS - 1] + "…"), ts=ts, device_id=self._device_id)
 
     def _emit_person(self, ts: float, present: bool) -> Optional[str]:
-        try:
-            ev = self._sw.write(
-                kind="external_signal",
-                ts=ts,
-                source_device_id=self._device_id,
-                payload={
-                    "event_type": "person_present" if present else "person_absent",
-                    "modality": "camera",
-                },
-                provenance={"source": "camera_processor"},
-            )
-        except ValueError:
-            return None
-        return _signal_id(ev)
-
-
-def _signal_id(ev: SignalEvent) -> str:
-    sid = getattr(ev, "signal_id", None) or getattr(ev, "id", None)
-    if sid is not None:
-        return str(sid)
-    return f"{ev.kind}:{ev.ts}"
+        return self._on_person(present=present, ts=ts, device_id=self._device_id)

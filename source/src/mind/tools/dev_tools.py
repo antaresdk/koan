@@ -1,4 +1,4 @@
-﻿"""
+"""
 DevToolsMixin — Git, test, build, project, memory/RAG, vision, error tools.
 
 Extracted from tools/__init__.py to reduce file size.
@@ -295,7 +295,9 @@ class DevToolsMixin:
     # ─── Управление проектами ───
 
     def _project_list(self, **kwargs):
-        """Список всех проектов: исходники + билды."""
+        """Список всех проектов: исходники + билды; базовые проекты — с исходником и сборкой."""
+        base = self._base_projects()
+        base_names = {pr["name"] for pr in base}
         projects = []
         # Source projects
         src_dir = Path(self.projects_dir)
@@ -331,7 +333,60 @@ class DevToolsMixin:
                             "files_count": len(list(p.rglob("*"))),
                             "has_readme": (p / "README.md").exists(),
                         })
+        projects = [pr for pr in projects if pr["name"] not in base_names] + base
         return {"success": True, "projects": projects, "count": len(projects)}
+
+    def _base_projects(self):
+        """Базовые проекты Koan — глаза, тело, граф ресурсов (ARCH-3437 С14, Р6).
+
+        Базовый проект — папка инструментов с манифестом `project.json`. У собранного Koan
+        исходник — рабочая копия в `build/projects/<проект>`, сборка — `build/instruments/<проект>`;
+        из исходников Koan исходник — `koan/instruments/<проект>`, сборка — та же папка сборки
+        рабочей папки, если она есть.
+        """
+        import instruments_path
+        import project_manifest
+
+        tools = instruments_path.instruments_dir()
+        frozen = instruments_path.build_root() is not None
+        builds = tools if frozen else Path(self.workspace) / "build" / "instruments"
+        found = []
+        for name, manifest in project_manifest.base_projects(tools)[0]:
+            source = Path(self.projects_dir) / name if frozen else tools / name
+            build = builds / name
+            files = [f for f in source.rglob("*") if f.is_file()] if source.is_dir() else []
+            found.append({
+                "name": name,
+                "location": "base",
+                "base": True,
+                "version": manifest["version"],
+                "build_kind": manifest["build"]["kind"],
+                "path": str(source) if source.is_dir() else None,
+                "has_source": source.is_dir(),
+                "files_count": len(files),
+                "has_readme": (source / "README.md").exists(),
+                "has_build": build.is_dir(),
+                "build_path": str(build) if build.is_dir() else None,
+            })
+        return found
+
+    def _project_build(self, **kwargs):
+        """Пересобрать базовый проект из рабочей копии и поставить сборку на место активной (С16)."""
+        import project_rebuild
+        name = kwargs.get("name", "")
+        if not name:
+            return {"success": False, "error": "Укажите name"}
+        answer = project_rebuild.build(name)
+        return dict(answer, success=answer["ok"])
+
+    def _project_reset(self, **kwargs):
+        """«Сбросить к базе»: базовая копия проекта встаёт на место активной сборки (С16)."""
+        import project_rebuild
+        name = kwargs.get("name", "")
+        if not name:
+            return {"success": False, "error": "Укажите name"}
+        answer = project_rebuild.reset(name)
+        return dict(answer, success=answer["ok"])
 
     def _project_info(self, **kwargs):
         """Информация о проекте: файлы, размер, README."""
@@ -506,6 +561,33 @@ class DevToolsMixin:
                 "НЕ показывай путь, размеры и технические поля."
             )
         return d
+
+    def _body_request(self, tool="", op="", args=None, reason="", *, _body_scope=None,
+                      _continuation_client=None, **extra):
+        """Тело: команды программ рабочего стола, найденные по их BODY, в конверте docs/projects/body.md.
+
+        Слово человека для операций world — текст хода, который он написал: его ставит ядро, а не модель.
+        """
+        from body_bridge import request
+        if _continuation_client is not None:
+            from body_continuation_host import _Client
+            if type(_continuation_client) is not _Client:
+                raise ValueError('body-bound-client')
+            _continuation_client._projection()
+            return request(tool, op, args, reason, extra=extra, client=_continuation_client)
+        return request(tool, op, args, reason, extra=extra,
+                       heard=lambda: getattr(self, "_task_context", "") or "",
+                       client=(_continuation_client if _continuation_client is not None else
+                               _body_scope.client() if _body_scope is not None else
+                               (getattr(self, "_body_owned_client", None) or
+                                getattr(getattr(self, "_body_namespace_owner", None), "client", None))))
+
+    def _body_wait(self, request_id="", timeout_ms=30000, *, _body_scope=None, **_):
+        """Тело: конец запроса, на который body_request ответил running."""
+        from body_bridge import wait
+        return wait(request_id, timeout_ms, client=(_body_scope.client() if _body_scope is not None
+                                                  else (getattr(self, "_body_owned_client", None) or
+                                getattr(getattr(self, "_body_namespace_owner", None), "client", None))))
 
     def _site_inspect(self, **kwargs):
         """Осмотреть сайт: открыть, прочитать текст, прокрутить целиком, описать каждый экран через vision.

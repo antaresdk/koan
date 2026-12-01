@@ -51,8 +51,15 @@ class OnboardingHandlersMixin:
     def _apply_live_validation(self, step: str, payload: dict) -> dict:
         if not isinstance(payload, dict):
             return {}
-        if not payload.get("validate"):
+        payload = dict(payload)
+        payload.pop("server_verified", None)
+        if step == "try_workflow":
+            payload["completed"] = False
+        if step != "model" and not payload.get("validate"):
+            for flag in ("validated", "validation_ok", "connected", "read_ok", "send_ok", "refresh_ok"):
+                payload[flag] = False
             return payload
+        payload["server_verified"] = True
         if step == "model":
             provider = str(payload.get("provider") or "ollama").strip().lower()
             payload = dict(payload)
@@ -109,18 +116,50 @@ class OnboardingHandlersMixin:
         return payload
 
     def _validate_model_provider(self, provider: str, payload: dict) -> bool:
-        mind = getattr(self, "mind", None)
-        if provider in ("", "ollama", "local", "local_ollama"):
-            try:
-                return bool(mind and mind.is_alive())
-            except Exception:
-                return False
+        from urllib.parse import urlsplit
+        from llm_provider import OllamaProvider, OpenAICompatProvider, CLOUD_PROVIDERS
+        model = str(payload.get("model") or "").strip()
+        payload["validation_error"] = "Не удалось проверить выбранный провайдер. Проверьте адрес, ключ и доступность сервера."
+        if not model:
+            return False
         try:
-            check_cloud = getattr(mind, "check_cloud", None)
-            if not callable(check_cloud):
+            if provider in ("", "ollama", "local", "local_ollama"):
+                url = urlsplit(str(payload.get("base_url") or "http://localhost:11434"))
+                if url.scheme != "http" or not url.hostname or url.path not in ("", "/") or url.username or url.password:
+                    payload["validation_error"] = "Для Ollama укажите http-адрес сервера без пути и учётных данных."
+                    return False
+                probe = OllamaProvider({"model": model, "host": url.hostname, "port": url.port or 11434})
+            elif provider == "openai_compat" or provider in CLOUD_PROVIDERS:
+                base_url = str(payload.get("base_url") or CLOUD_PROVIDERS.get(provider, ""))
+                url = urlsplit(base_url)
+                if url.scheme not in ("https", "http") or not url.hostname or url.username or url.password:
+                    return False
+                probe = OpenAICompatProvider({"model": model, "cloud_name": provider if provider in CLOUD_PROVIDERS else "", "cloud_base_url": base_url, "api_key": str(payload.get("api_key") or "")})
+            else:
+                payload["validation_error"] = "Этот провайдер пока не поддерживает проверку в мастере."
                 return False
-            result = check_cloud(provider, str(payload.get("api_key") or ""))
-            return bool(result.get("authenticated") or result.get("reachable"))
+            result = bool(probe.is_alive())
+            runtime = getattr(getattr(self, "mind", None), "llm_provider", None)
+            def endpoint(value):
+                value = str(value).rstrip("/").removesuffix("/v1")
+                if probe.provider_type == "ollama":
+                    value = value.replace("http://localhost:", "http://127.0.0.1:")
+                return value
+            same_config = (
+                runtime is not None
+                and getattr(runtime, "provider_type", None) == probe.provider_type
+                and getattr(runtime, "model", None) == probe.model
+                and endpoint(getattr(runtime, "base_url", "")) == endpoint(probe.base_url)
+            )
+            if result and not same_config:
+                payload["validation_error"] = "Связь с сервером есть, но Koan использует другую конфигурацию. Выберите этот провайдер, адрес и модель в настройках моделей и повторите проверку."
+                return False
+            # The supplied one-shot key must not hide unavailable runtime credentials.
+            if result:
+                result = bool(runtime.is_alive())
+            if result:
+                payload["validation_error"] = ""
+            return result
         except Exception:
             return False
 
@@ -218,7 +257,7 @@ class OnboardingHandlersMixin:
         channel = self._telegram_target_refresh(payload)
         email_state = self._existing_onboarding_step_data("email")
         email_skipped = bool(email_state.get("skipped", True))
-        email_read_ok = bool(email_state.get("read_ok"))
+        email_read_ok = bool(email_state.get("read_ok") and email_state.get("server_verified"))
         email_error = ""
         if not email_skipped and not email_read_ok:
             email = self._onboarding_check_email({"mailbox_label": email_state.get("mailbox_label") or "primary"})
@@ -326,7 +365,8 @@ class OnboardingHandlersMixin:
         send_data = data.get("send_message", {}) if isinstance(data.get("send_message"), dict) else {}
         draft_status = str(send_data.get("status") or "").strip()
         request_id = str(send_data.get("approval_request_id") or "").strip()
-        send_ok = draft_status == "pending_approval" and bool(request_id)
+        # A pending approval proves a draft exists, never that a message was sent.
+        send_ok = False
         return {
             "skipped": False,
             "send_ok": send_ok,

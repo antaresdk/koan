@@ -35,6 +35,7 @@ class PromptMixin:
         self,
         task_hint: str = "",
         allowed_tools: "set | None" = None,
+        *, _continuation_client=None,
     ) -> str:
         """Системный промпт для агентского режима.
 
@@ -47,7 +48,8 @@ class PromptMixin:
         """
         builder = self._get_prompt_builder()
 
-        tools_prompt = self.tools.get_tools_for_prompt(allowed_tools=allowed_tools)
+        tools_prompt = self.tools.get_tools_for_prompt(allowed_tools=allowed_tools,
+            **({"_continuation_client": _continuation_client} if _continuation_client is not None else {}))
         context_block = self.context.get_context_for_prompt()
 
         # Переменные для подстановки в .md секциях

@@ -52,7 +52,6 @@ Koan External Entity Manager Loader
 """
 
 import importlib.util
-import sys
 import traceback
 from pathlib import Path
 from typing import Dict, Any, Optional, List
@@ -64,8 +63,9 @@ class ExternalManagerLoader:
     """Загрузчик внешних менеджеров сущностей.
 
     Двухуровневая архитектура:
-      BASE     — неизменяемые менеджеры, вкомпилированные в exe (base_managers/)
-      EXTENSION — наращиваемые менеджеры в _managers/ (Koan может редактировать)
+      BASE     — неизменяемые менеджеры из koan/entities (в сборке build/entities, не exe)
+      EXTENSION — наращиваемые менеджеры в managers_dir (Koan может редактировать;
+                 в сборке это build/entities/created, ребилд его обнуляет)
 
     Порядок загрузки: base → extension (одноимённый ENTITY_TYPE — extension перекрывает base).
     Если extension ломается — автоматический откат на base-версию.
@@ -77,13 +77,13 @@ class ExternalManagerLoader:
         self.managers_dir.mkdir(parents=True, exist_ok=True)
         self._workspace = Path(workspace) if workspace else None
 
-        # ── BASE managers dir — внутри exe (_internal/base_managers) или source ──
+        # ── BASE managers dir — папка сущностей, а не exe (ARCH-3437 С2, T-3440) ──
+        # Из исходников koan/entities, в сборке build/entities (сборка обнуляет её).
         if base_managers_dir:
             self._base_dir = Path(base_managers_dir)
-        elif getattr(sys, 'frozen', False):
-            self._base_dir = Path(sys._MEIPASS) / "base_managers"
         else:
-            self._base_dir = Path(__file__).parent / "base_managers"
+            from instruments_path import entities_dir
+            self._base_dir = entities_dir()
 
         # type_id → {module, type_id, title, description, icon, schema, tools, hooks, path, layer}
         self._managers: Dict[str, Dict[str, Any]] = {}
@@ -132,7 +132,7 @@ class ExternalManagerLoader:
                 if py_file.name.startswith("_"):
                     continue
                 try:
-                    mgr = self._load_file(py_file)
+                    mgr = self._load_file(py_file, layer="extension")
                     if mgr:
                         mgr["layer"] = "extension"
                         is_override = mgr["type_id"] in self._base_managers
@@ -162,8 +162,19 @@ class ExternalManagerLoader:
                      f"{total} менеджеров ({base_only} base, {ext_count} extension)")
         return total
 
-    def _load_file(self, path: Path) -> Optional[Dict[str, Any]]:
-        """Загрузить один файл менеджера. Возвращает dict или None."""
+    def _load_file(self, path: Path, layer: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        """Загрузить один файл менеджера. Возвращает dict или None.
+
+        Менеджер, созданный собранным Koan (`layer="extension"`), до исполнения проходит
+        ту же проверку кода, что созданный плагин (ARCH-3437 С12, T-3449).
+        """
+        if layer == "extension":
+            from tools.tool_access import created_code_violations
+            violations = created_code_violations(path)
+            if violations:
+                log.warn("managers", f"{path.name}: не загружен — код обходит мост: "
+                         + "; ".join(violations[:5]))
+                return None
         module_name = f"koan_manager_{path.stem}"
 
         spec = importlib.util.spec_from_file_location(module_name, str(path))
@@ -266,9 +277,9 @@ class ExternalManagerLoader:
                     schema=mgr["schema"],
                 )
 
-            # Регистрируем хуки
+            # Регистрируем хуки; хуку созданного менеджера — мост только к своему типу (С12)
             if any(mgr["hooks"].values()):
-                entity_manager.register_hooks(type_id, mgr["hooks"])
+                entity_manager.register_hooks(type_id, self._scoped_hooks(type_id, mgr))
 
             registered.append(type_id)
             log.ok("managers", f"Тип '{type_id}' зарегистрирован через внешний менеджер")
@@ -280,11 +291,31 @@ class ExternalManagerLoader:
     # ═══════════════════════════════════════════════════════
 
     def get_custom_tools(self, type_id: str) -> Dict[str, callable]:  # type: ignore[valid-type]
-        """Получить callables кастомных инструментов для типа."""
+        """Получить callables кастомных инструментов для типа.
+
+        Инструмент созданного менеджера получает мост только к своему типу: без ключей
+        и без личных типов людей (ARCH-3437 С12, T-3449).
+        """
         mgr = self._managers.get(type_id)
         if not mgr:
             return {}
-        return {name: meta["fn"] for name, meta in mgr["tools"].items()}
+        access = self._access(type_id, mgr)
+        if access is None:
+            return {name: meta["fn"] for name, meta in mgr["tools"].items()}
+        from tools.tool_access import scope_callable
+        return {name: scope_callable(meta["fn"], access) for name, meta in mgr["tools"].items()}
+
+    @staticmethod
+    def _access(type_id: str, mgr: Dict[str, Any]):
+        from tools.tool_access import manager_access
+        return manager_access(type_id, mgr.get("layer") or "")
+
+    def _scoped_hooks(self, type_id: str, mgr: Dict[str, Any]) -> Dict[str, Any]:
+        access = self._access(type_id, mgr)
+        if access is None:
+            return mgr["hooks"]
+        from tools.tool_access import scope_callable
+        return {k: (scope_callable(fn, access) if fn else fn) for k, fn in mgr["hooks"].items()}
 
     def get_custom_tool_descriptions(self, type_id: str) -> Dict[str, str]:
         """Описания кастомных инструментов для LLM."""
@@ -373,7 +404,7 @@ class ExternalManagerLoader:
                 return True
             return False
         try:
-            new_mgr = self._load_file(path)
+            new_mgr = self._load_file(path, layer="extension")
             if new_mgr and new_mgr["type_id"] == type_id:
                 new_mgr["layer"] = "extension"
                 self._managers[type_id] = new_mgr
@@ -539,8 +570,9 @@ def on_delete(entry_id, type_id, koan=None):
         log.ok("managers", f"Создан менеджер: {filepath.name}")
 
         # Загружаем созданный менеджер
-        mgr = self._load_file(filepath)
+        mgr = self._load_file(filepath, layer="extension")
         if mgr:
+            mgr["layer"] = "extension"
             self._managers[safe_id] = mgr
 
         return {

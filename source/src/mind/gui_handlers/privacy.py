@@ -20,17 +20,20 @@ _ESCALATION_WINDOW_SECONDS = 24 * 60 * 60
 
 
 class PrivacyHandlersMixin:
-    def _privacy_data_root(self) -> Path:
+    def _privacy_data_root_details(self) -> tuple[Path, str | None]:
         mind = getattr(self, "mind", None)
         tools = getattr(mind, "tools", None)
-        for value in (
-            getattr(tools, "data_root", None),
-            getattr(mind, "data_root", None),
-            getattr(mind, "store_dir", None),
+        for source, value in (
+            ("tools.data_root", getattr(tools, "data_root", None)),
+            ("mind.data_root", getattr(mind, "data_root", None)),
+            ("mind.store_dir", getattr(mind, "store_dir", None)),
         ):
             if isinstance(value, (str, Path)):
-                return Path(value)
-        return Path.cwd()
+                return Path(value), source if str(value).strip() else None
+        return Path.cwd(), None
+
+    def _privacy_data_root(self) -> Path:
+        return self._privacy_data_root_details()[0]
 
     def _privacy_onboarding_state(self) -> dict[str, Any]:
         wizard_factory = getattr(self, "_onboarding_wizard", None)
@@ -122,7 +125,7 @@ class PrivacyHandlersMixin:
         return False
 
     def _privacy_local_storage_summary(self) -> dict[str, Any]:
-        root = self._privacy_data_root()
+        root, root_source = self._privacy_data_root_details()
         mind = getattr(self, "mind", None)
         entity_manager = getattr(mind, "entity_manager", None) or getattr(getattr(mind, "tools", None), "entity_manager", None)
         summary = summarize_user_profile(entity_manager) if entity_manager is not None else None
@@ -130,6 +133,7 @@ class PrivacyHandlersMixin:
         return {
             "title": "Local storage summary",
             "data_root": str(root),
+            "data_root_source": root_source,
             "stores": [
                 str(root / "_config"),
                 str(root / "_feed"),

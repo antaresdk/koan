@@ -5,7 +5,7 @@ description_generator — общий хелпер для синтеза descript
 Используется ВЕЗДЕ, где появляется description=пусто:
   - reflections/copilot_queue.py  (Copilot Queue)
   - reflections/stack.py          (task/review/reflection стеки)
-  - api/agent.py / прочие места создания сущностей
+  - прочие места создания сущностей
 
 Вызывающий код инжектит `llm_call(prompt, system) -> Optional[str]`
 (обычно self._call_ollama_interruptible). Helper НЕ держит ссылку на LLM

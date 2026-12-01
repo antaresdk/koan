@@ -142,6 +142,8 @@ class ChannelStore:
         subchannel_count: Optional[int] = None,
         subchannels_synced_at: Optional[float] = None,
         metadata: Optional[Dict[str, Any]] = None,
+        intended_registration: bool = False,
+        recipe_registration_evidence=None,
     ) -> Dict[str, Any]:
         """Register (or update) a channel.
 
@@ -153,7 +155,10 @@ class ChannelStore:
         Returns the entity dict under key ``channel``.
         """
         cat = category if category in CATEGORIES else DEFAULT_CATEGORY
-        existing = self._find_by_key(channel_key)
+        try:
+            existing = self._registration_row(channel_key) if intended_registration else self._find_by_key(channel_key)
+        except Exception:
+            return dict(success=False, error='channel persistence unconfirmed')
 
         data = {
             "channel_key": channel_key,
@@ -171,9 +176,53 @@ class ChannelStore:
             "metadata": dict(metadata or {}),
         }
 
+        # The private pseudonym is saved with the intended account mutation.
+        # Never trust a caller-supplied graph identity or backfill after auth.
+        from channel_graph_source import ACCOUNT, ENABLE_ENV
+        import os
+        import uuid
+        data["metadata"].pop("graph_account_id", None)
+        prev = (existing or {}).get("data") or {}
+        previous = prev.get("metadata") or {}
+        account = data["metadata"].get("account")
+        if adapter == "email_adapter" and isinstance(account, str) and account \
+                and account == account.strip().lower():
+            binding = previous.get("graph_account_id")
+            if prev.get("adapter") == adapter and previous.get("account") == account \
+                    and isinstance(binding, str) and ACCOUNT.fullmatch(binding):
+                data["metadata"]["graph_account_id"] = binding
+            elif os.environ.get(ENABLE_ENV) == "1":
+                data["metadata"]["graph_account_id"] = "channel-account:" + uuid.uuid4().hex
+
+        from channel_registration_graph_source import ENABLE_ENV as REGISTRATION_ENV, new_binding, normalize_binding
+        from copy import deepcopy
+        data['metadata'].pop('graph_registration', None)
+        registration_status = dict(status='disabled', reason='not_enabled')
+        if adapter == 'telegram_monitor_adapter' and prev.get('adapter') == adapter and previous.get('transport') == 'telegram_monitor':
+            # Metadata resets do not erase the known transport or its binding.
+            data['metadata'].setdefault('transport', 'telegram_monitor')
+        same_transport = (adapter == 'telegram_monitor_adapter'
+                          and data['metadata'].get('transport') == 'telegram_monitor')
+        if same_transport and prev.get('adapter') == adapter and previous.get('transport') == 'telegram_monitor' and 'graph_registration' in previous:
+            data['metadata']['graph_registration'] = deepcopy(previous['graph_registration'])
+        if intended_registration and same_transport and os.environ.get(REGISTRATION_ENV) == '1':
+            if 'graph_registration' not in data['metadata']:
+                data['metadata']['graph_registration'] = new_binding()
+            try:
+                normalize_binding(data['metadata']['graph_registration'])
+                registration_status = dict(status='bound', reason='saved')
+            except Exception:
+                registration_status = dict(status='deferred', reason='invalid_binding')
+
+        # Recipe identity has a separate lifecycle from transport/account identity.
+        from channel_recipe_registration_graph_source import recipe_slot
+        recipe_status = recipe_slot(data, prev, intended_registration, recipe_registration_evidence)
+        recipe_result = adapter == 'channel_adapter_generic_web'
+        if intended_registration and recipe_result and recipe_status['reason'] == 'snapshot_unavailable':
+            return dict(success=False, error='channel persistence unconfirmed')
+
         if existing:
             # Preserve runtime counters that the caller did not pass.
-            prev = existing.get("data", {}) or {}
             if unread is None and "unread" in prev:
                 data["unread"] = prev["unread"]
             if last_message_id is None and "last_message_id" in prev:
@@ -188,6 +237,11 @@ class ChannelStore:
                 data["subchannels_synced_at"] = prev["subchannels_synced_at"]
             if "cursor" in prev:
                 data["cursor"] = prev["cursor"]
+            if intended_registration:
+                return self._save_registration(channel_key, existing, title, description, data, recipe_status if recipe_result else registration_status,
+                    binding_slot='graph_recipe_registration' if recipe_result else 'graph_registration',
+                    result_prefix='graph_recipe_registration' if recipe_result else 'graph_registration',
+                    proof_guard=recipe_registration_evidence if recipe_result else None)
             result = self._em.update_entry(
                 CHANNEL_TYPE, existing["id"],
                 title=title, description=description, data=data,
@@ -196,12 +250,104 @@ class ChannelStore:
                 return {"success": True, "channel": result.get("entry", existing)}
             return result
 
+        if intended_registration:
+            return self._save_registration(channel_key, None, title, description, data, recipe_status if recipe_result else registration_status,
+                    binding_slot='graph_recipe_registration' if recipe_result else 'graph_registration',
+                    result_prefix='graph_recipe_registration' if recipe_result else 'graph_registration',
+                    proof_guard=recipe_registration_evidence if recipe_result else None)
         result = self._em.add_entry(
             CHANNEL_TYPE, title=title, description=description, data=data,
         )
         if result.get("success"):
             return {"success": True, "channel": result.get("entry")}
         return result
+
+    @staticmethod
+    def _registration_id(value, *, optional=False):
+        if not isinstance(value, dict):
+            raise ValueError('Invalid persisted ID')
+        ids = [value[k] for k in ('id', 'entity_id') if k in value]
+        if not ids and optional:
+            return None
+        if not ids or any(type(v) is not int or v <= 0 or v != ids[0] for v in ids):
+            raise ValueError('Invalid persisted ID')
+        return ids[0]
+
+    def _registration_row(self, key, *, detached=True):
+        from copy import deepcopy
+        result = self._em.list_entries(CHANNEL_TYPE, limit=0, fields=['*'])
+        if not isinstance(result, dict) or result.get('success') is not True or not isinstance(result.get('items'), list):
+            raise ValueError('Unconfirmed read')
+        rows = [row for row in result['items'] if isinstance(row, dict) and isinstance(row.get('data'), dict) and row['data'].get('channel_key') == key]
+        if len(rows) > 1:
+            raise ValueError('Ambiguous registration')
+        if rows:
+            self._registration_id(rows[0])
+            return deepcopy(rows[0]) if detached else rows[0]
+        return None
+
+    def _save_registration(self, key, existing, title, description, data, status, *,
+                           binding_slot='graph_registration', result_prefix='graph_registration', proof_guard=None):
+        from copy import deepcopy
+        import json
+        try:
+            expected = deepcopy(data)
+            if proof_guard is not None and not proof_guard.valid():
+                raise ValueError('Configuration changed')
+            old_id = self._registration_id(existing) if existing else None
+            if existing:
+                ack = self._em.update_entry(CHANNEL_TYPE, old_id, title=title, description=description, data=deepcopy(expected))
+            else:
+                ack = self._em.add_entry(CHANNEL_TYPE, title=title, description=description, data=deepcopy(expected))
+            if not isinstance(ack, dict) or ack.get('success') is not True:
+                raise ValueError('Unconfirmed save')
+            ids = [old_id] if old_id is not None else []
+            for item in (ack, ack.get('entry'), ack.get('channel')):
+                if item is not None:
+                    identity = self._registration_id(item, optional=True)
+                    if identity is not None:
+                        ids.append(identity)
+            if not ids or any(v != ids[0] for v in ids):
+                raise ValueError('Unconfirmed ID')
+            # Check ambiguity separately from the public get_channel seam.
+            strict_recipe = binding_slot == 'graph_recipe_registration'
+            checked = self._registration_row(key, detached=not strict_recipe)
+            fetched = self.get_channel(key)
+            if strict_recipe and (checked is fetched or (isinstance(checked, dict) and isinstance(fetched, dict)
+                    and checked.get('data') is fetched.get('data'))):
+                raise ValueError('Readback is not detached')
+            row = deepcopy(fetched)
+            if checked != row or self._registration_id(row) != ids[0] or json.dumps(row.get('data'), sort_keys=True) != json.dumps(expected, sort_keys=True) or row.get('title') != title or row.get('description') != description:
+                raise ValueError('Unconfirmed readback')
+            if proof_guard is not None and not proof_guard.valid():
+                raise ValueError('Configuration changed')
+            result = dict(success=True, channel=row)
+            result[result_prefix + '_status'] = deepcopy(status)
+            if status['status'] == 'bound':
+                result[result_prefix + '_binding'] = deepcopy(expected['metadata'][binding_slot])
+            return result
+        except Exception:
+            return dict(success=False, error='channel persistence unconfirmed')
+
+    def ensure_graph_account_binding(self, channel_key: str, *, account: str) -> dict:
+        """Read a matching saved email binding without any post-auth mutation.
+
+        Missing/invalid bindings defer until the next intended registration.
+        The snapshot proves historical evidence, not a currently active login.
+        """
+        from channel_graph_source import ACCOUNT
+
+        row = self.get_channel(channel_key)
+        data = (row or {}).get('data') or {}
+        metadata = data.get('metadata') or {}
+        if not isinstance(account, str) or not account or account != account.strip().lower() \
+                or data.get('channel_key') != channel_key or data.get('adapter') != 'email_adapter' \
+                or metadata.get('account') != account:
+            return dict(status='deferred', reason='persisted_account_mismatch')
+        identity = metadata.get('graph_account_id')
+        if not isinstance(identity, str) or not ACCOUNT.fullmatch(identity):
+            return dict(status='deferred', reason='binding_missing')
+        return dict(status='bound', account_id=identity)
 
     def get_channel(self, channel_key: str) -> Optional[Dict[str, Any]]:
         """Get a channel entity by its stable key, or ``None``."""

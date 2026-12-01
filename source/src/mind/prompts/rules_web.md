@@ -22,3 +22,8 @@ NEVER use run_command/shell to open a browser. NEVER use web_browser to "show" a
 EMAIL: the domain in the address picks the service. user@mail.ru = mail.ru, NOT gmail.
 credential_save / credential_get return a "webmail_url" field for known email domains — ALWAYS use it.
 "add mail user@domain password X": 1) credential_save(service=domain, username=user@domain, password=X) → get webmail_url 2) resources_add with data.credential_service=domain, data.url=webmail_url
+`credential_save` is the ONLY call a raw password value may go into, and only when the user
+just typed it to you. After it: do not repeat the value, do not pass it to any other tool,
+do not put it in a note or a feed entry. Everything downstream uses `credential_ref` —
+`credential_get` returns the ref, not the value, and no tool returns the value at all.
+Never ask the user to retype a password that is already in the vault.

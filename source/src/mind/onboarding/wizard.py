@@ -29,13 +29,13 @@ class WizardStepDef:
 
 STEP_DEFS: tuple[WizardStepDef, ...] = (
     WizardStepDef("model", "Model", True, "model_ready"),
-    WizardStepDef("contours", "Weak contour slots", True, "model_ready"),
-    WizardStepDef("data_root", "Data root", True, "model_ready"),
-    WizardStepDef("privacy", "Privacy consent", True, "model_ready"),
-    WizardStepDef("telegram", "Telegram connect", True, "channel_connected"),
+    WizardStepDef("contours", "Weak contour slots", False, "model_ready"),
+    WizardStepDef("data_root", "Data root", False, "model_ready"),
+    WizardStepDef("privacy", "Privacy consent", False, "model_ready"),
+    WizardStepDef("telegram", "Telegram connect", False, "channel_connected"),
     WizardStepDef("satellite_contacts", "Satellite contacts", False, "channel_connected"),
     WizardStepDef("email", "Read-only email", False, "channel_connected"),
-    WizardStepDef("target_refresh", "Target refresh and test read", True, "read_ok"),
+    WizardStepDef("target_refresh", "Target refresh and test read", False, "read_ok"),
     WizardStepDef("test_send", "Approved test send", False, "send_ok"),
     WizardStepDef("try_workflow", "Try the first workflow", False, "verified_ok"),
 )
@@ -176,6 +176,9 @@ class OnboardingWizard:
 
         state = self._load_or_create()
         steps = state.setdefault("steps", {})
+        if step_key == "privacy":
+            previous = steps.get(step_key, {}).get("data", {})
+            payload = {**previous, **(payload or {})}
         clean_payload = self._normalize_step_payload(step_key, payload or {})
         status = "complete" if self._is_complete(step_key, clean_payload) else "in_progress"
         steps[step_key] = {
@@ -185,7 +188,9 @@ class OnboardingWizard:
         }
         state["current_step"] = self._next_step_key(steps)
         state["readiness_state"] = self._derive_readiness(steps)
-        state["completed"] = self._required_complete(steps)
+        if step_key == "model":
+            state["completed"] = False
+            state.pop("completed_at", None)
         state["updated_at"] = _now_iso()
         self._write_defaults_if_needed()
         if step_key == "contours" and status == "complete":
@@ -196,7 +201,7 @@ class OnboardingWizard:
     def complete(self) -> dict[str, Any]:
         state = self._load_or_create()
         steps = state.setdefault("steps", {})
-        missing = [key for key in REQUIRED_STEPS if steps.get(key, {}).get("status") != "complete"]
+        missing = [] if self._required_complete(steps) else ["model"]
         if missing:
             state["completed"] = False
             state["current_step"] = self._next_step_key(steps)
@@ -206,14 +211,10 @@ class OnboardingWizard:
             public["ok"] = False
             public["missing_required_steps"] = sorted(missing)
             return public
+        if state.get("completed") and state.get("completed_at"):
+            return {**self._public_state(state), "ok": True, "missing_required_steps": []}
         state["completed"] = True
-        if (
-            steps.get("test_send", {}).get("status") == "complete"
-            or steps.get("try_workflow", {}).get("status") == "complete"
-        ):
-            state["readiness_state"] = "verified_ok"
-        else:
-            state["readiness_state"] = self._derive_readiness(steps)
+        state["readiness_state"] = self._derive_readiness(steps)
         state["current_step"] = ""
         state["completed_at"] = _now_iso()
         state["updated_at"] = state["completed_at"]
@@ -250,7 +251,7 @@ class OnboardingWizard:
 
     def _load_or_create(self) -> dict[str, Any]:
         state = _read_json(self.state_path)
-        if state.get("schema_version") != ONBOARDING_SCHEMA_VERSION:
+        if not state:
             state = {
                 "schema_version": ONBOARDING_SCHEMA_VERSION,
                 "status": "active",
@@ -262,6 +263,14 @@ class OnboardingWizard:
                 "updated_at": _now_iso(),
             }
             self._save(state)
+        state["schema_version"] = ONBOARDING_SCHEMA_VERSION
+        if not state.get("behavior_version"):
+            model = state.get("steps", {}).get("model", {})
+            state["completed"] = bool(state.get("completed_at") and model.get("status") == "complete" and model.get("data", {}).get("validated"))
+            state["behavior_version"] = 2
+        state["current_step"] = "" if state.get("completed") else self._next_step_key(state.get("steps", {}))
+        state["readiness_state"] = self._derive_readiness(state.get("steps", {}))
+        self._save(state)
         self._write_defaults_if_needed()
         return state
 
@@ -280,14 +289,17 @@ class OnboardingWizard:
 
     def _normalize_step_payload(self, step_key: str, payload: Mapping[str, Any]) -> dict[str, Any]:
         data = _redact_payload(payload)
+        verified = {"server_verified": data.get("server_verified") is True}
         if step_key == "model":
             provider = _clean_str(data.get("provider"), "ollama") or "ollama"
             return {
+                **verified,
                 "provider": provider,
                 "base_url": _clean_str(data.get("base_url"), "http://localhost:11434"),
                 "model": _clean_str(data.get("model"), DEFAULT_CONTOUR_MODEL),
                 "profile_id": _clean_str(data.get("profile_id"), "local_ollama"),
-                "validated": _clean_bool(data.get("validated") or data.get("validation_ok")),
+                "validated": data.get("validated") is True,
+                "validation_error": _clean_str(data.get("validation_error")),
                 "api_key_ref": _clean_str(data.get("api_key_ref")),
                 "api_key_present": _clean_bool(data.get("api_key_present")),
             }
@@ -325,18 +337,20 @@ class OnboardingWizard:
             path = Path(_clean_str(data.get("path"), str(self.data_root)))
             writable = _clean_bool(data.get("writable"), self._is_writable(path))
             return {
+                **verified,
                 "path": str(path),
                 "writable": writable,
                 "disk_estimate_mb": int(data.get("disk_estimate_mb") or self._disk_free_mb(path)),
             }
         if step_key == "privacy":
             return {
-                "store_conversations_locally": _clean_bool(data.get("store_conversations_locally"), True),
-                "share_beta_feedback": _clean_bool(data.get("share_beta_feedback"), False),
-                "allow_diagnostics_bundle": _clean_bool(data.get("allow_diagnostics_bundle"), False),
+                key: data[key] for key in (
+                    "store_conversations_locally", "share_beta_feedback", "allow_diagnostics_bundle"
+                ) if key in data and isinstance(data[key], bool)
             }
         if step_key == "telegram":
             return {
+                **verified,
                 "connected": _clean_bool(data.get("connected")),
                 "channel_key": _clean_str(data.get("channel_key"), "telegram:primary"),
                 "account_label": _clean_str(data.get("account_label")),
@@ -353,6 +367,7 @@ class OnboardingWizard:
             }
         if step_key == "satellite_contacts":
             return {
+                **verified,
                 "skipped": _clean_bool(data.get("skipped")),
                 "paired": _clean_bool(data.get("paired")),
                 "device_hint": _clean_str(data.get("device_hint"), "телефон"),
@@ -366,6 +381,7 @@ class OnboardingWizard:
             }
         if step_key == "email":
             return {
+                **verified,
                 "skipped": _clean_bool(data.get("skipped")),
                 "read_only": True,
                 "mailbox_label": _clean_str(data.get("mailbox_label")),
@@ -378,6 +394,7 @@ class OnboardingWizard:
             }
         if step_key == "target_refresh":
             return {
+                **verified,
                 "channel_key": _clean_str(data.get("channel_key"), "telegram:primary"),
                 "refresh_ok": _clean_bool(data.get("refresh_ok")),
                 "read_ok": _clean_bool(data.get("read_ok")),
@@ -390,6 +407,7 @@ class OnboardingWizard:
             }
         if step_key == "test_send":
             return {
+                **verified,
                 "skipped": _clean_bool(data.get("skipped")),
                 "send_ok": _clean_bool(data.get("send_ok")),
                 "approval_surface": _clean_str(data.get("approval_surface"), "user_requests"),
@@ -401,6 +419,7 @@ class OnboardingWizard:
             }
         if step_key == "try_workflow":
             return {
+                **verified,
                 "started": _clean_bool(data.get("started")),
                 "completed": _clean_bool(data.get("completed")),
                 "scenario_id": _clean_str(data.get("scenario_id"), "stage_a_scenario_a"),
@@ -409,7 +428,7 @@ class OnboardingWizard:
 
     def _is_complete(self, step_key: str, data: Mapping[str, Any]) -> bool:
         if step_key == "model":
-            return bool(data.get("provider") and data.get("model") and data.get("validated"))
+            return bool(data.get("provider") and data.get("model") and data.get("validated") and data.get("server_verified"))
         if step_key == "contours":
             slots = data.get("weak_slots") if isinstance(data.get("weak_slots"), Mapping) else {}
             conscious = slots.get("conscious", {}) if isinstance(slots, Mapping) else {}
@@ -438,20 +457,29 @@ class OnboardingWizard:
 
     def _next_step_key(self, steps: Mapping[str, Any]) -> str:
         for step in STEP_DEFS:
-            if steps.get(step.key, {}).get("status") != "complete":
+            if step.required and not self._required_complete(steps):
                 return step.key
         return ""
 
     def _derive_readiness(self, steps: Mapping[str, Any]) -> str:
-        readiness = "not_configured"
-        for step in STEP_DEFS:
-            if steps.get(step.key, {}).get("status") == "complete":
-                if READINESS_ORDER.index(step.readiness_after) > READINESS_ORDER.index(readiness):
-                    readiness = step.readiness_after
+        def proven(key, *flags):
+            data = steps.get(key, {}).get("data", {})
+            return data.get("server_verified") is True and not data.get("skipped") and all(data.get(flag) is True for flag in flags)
+        if not proven("model", "validated"):
+            return "not_configured"
+        readiness = "model_ready"
+        if proven("telegram", "connected"):
+            readiness = "channel_connected"
+        if proven("email", "read_ok") or proven("target_refresh", "refresh_ok", "read_ok"):
+            readiness = "read_ok"
+        if proven("test_send", "send_ok"):
+            readiness = "send_ok"
         return readiness
 
     def _required_complete(self, steps: Mapping[str, Any]) -> bool:
-        return all(steps.get(key, {}).get("status") == "complete" for key in REQUIRED_STEPS)
+        model = steps.get("model", {})
+        data = model.get("data", {})
+        return bool(model.get("status") == "complete" and data.get("validated") and data.get("server_verified"))
 
     def _public_state(self, state: Mapping[str, Any]) -> dict[str, Any]:
         steps = state.get("steps") if isinstance(state.get("steps"), Mapping) else {}
@@ -470,6 +498,7 @@ class OnboardingWizard:
             "schema_version": ONBOARDING_SCHEMA_VERSION,
             "status": state.get("status", "active"),
             "completed": bool(state.get("completed")),
+            "completed_at": state.get("completed_at", ""),
             "current_step": state.get("current_step", STEP_DEFS[0].key),
             "readiness_state": state.get("readiness_state", "not_configured"),
             "steps": public_steps,

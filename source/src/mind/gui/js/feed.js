@@ -2,11 +2,70 @@
 //  Feed composition root: load + top-level render
 //  Entry rendering lives in feed_entry.js
 //  Streaming/topic logic lives in feed_stream.js
+//  Load-more sentinel DOM lives in feed_sentinel.js
 //  Shared constants live in feed_shared.js
 // ═══════════════════════════════════════════════════
 
 // Shared tag filter state used by entry and topic helpers.
 let _activeTagFilter = null;
+
+const FEED_DENSITY_KEY = 'koan.feed.density';
+const FEED_SCROLL_KEY = 'koan.feed.scroll';
+let _feedDensity = 'expanded';
+let _feedReloadScroll = null;
+
+const _feedReadPreference = () => {
+  try { return localStorage.getItem(FEED_DENSITY_KEY) === 'dense' ? 'dense' : 'expanded'; }
+  catch (_) { return 'expanded'; }
+};
+
+const _feedApplyDensity = (mode, save = false) => {
+  if (mode !== 'dense' && mode !== 'expanded') return;
+  const list = document.getElementById('messages');
+  if (!list) return;
+  const oldTop = list.scrollTop;
+  const atBottom = list.scrollHeight - list.clientHeight - oldTop < 3;
+  const anchor = Array.from(list.children).find(child => child.getBoundingClientRect().bottom > list.getBoundingClientRect().top);
+  const anchorTop = anchor ? anchor.getBoundingClientRect().top - list.getBoundingClientRect().top : 0;
+  _feedDensity = mode;
+  list.classList.toggle('feed-dense', mode === 'dense');
+  document.querySelectorAll('[data-feed-density]').forEach(button => {
+    button.setAttribute('aria-pressed', String(button.dataset.feedDensity === mode));
+  });
+  if (save) {
+    try { localStorage.setItem(FEED_DENSITY_KEY, mode); } catch (_) { /* private browsing */ }
+  }
+  // Keep the visible entry at the same point when density changes its height.
+  const behavior = list.style.scrollBehavior;
+  list.style.scrollBehavior = 'auto';
+  if (anchor && !atBottom) list.scrollTop = oldTop + anchor.getBoundingClientRect().top - list.getBoundingClientRect().top - anchorTop;
+  else if (atBottom) list.scrollTop = list.scrollHeight;
+  list.style.scrollBehavior = behavior;
+};
+
+const _feedInitPresentation = () => {
+  const config = typeof getUiComponentConfig === 'function' ? (getUiComponentConfig('feed_header') || {}) : {};
+  const title = document.getElementById('feedHeaderTitle');
+  if (title) title.textContent = config.title || 'Всё подряд';
+  document.querySelectorAll('[data-feed-density]').forEach(button => {
+    button.textContent = config[button.dataset.feedDensity] || (button.dataset.feedDensity === 'dense' ? 'Плотно' : 'Развёрнуто');
+    button.addEventListener('click', () => _feedApplyDensity(button.dataset.feedDensity, true));
+  });
+  _feedApplyDensity(_feedReadPreference());
+  try {
+    const saved = sessionStorage.getItem(FEED_SCROLL_KEY);
+    if (saved !== null) _feedReloadScroll = Math.max(0, Number(saved) || 0);
+    sessionStorage.removeItem(FEED_SCROLL_KEY);
+  } catch (_) { /* storage unavailable */ }
+  window.addEventListener('pagehide', () => {
+    const list = document.getElementById('messages');
+    if (list && !list.classList.contains('channel-thread')) {
+      try { sessionStorage.setItem(FEED_SCROLL_KEY, String(list.scrollTop)); } catch (_) { /* storage unavailable */ }
+    }
+  });
+};
+
+if (typeof document !== 'undefined') document.addEventListener('DOMContentLoaded', _feedInitPresentation);
 
 async function feedLoad(beforeId = null) {
   if (feed.loading) return;
@@ -44,7 +103,7 @@ function feedRenderAll() {
       ? (getUiComponentConfig('feed_empty_state') || {})
       : {};
     el.innerHTML = `<div class="feed-empty">
-      <div style="font-size:56px">${esc(emptyState.icon || '🧠')}</div>
+      <div class="feed-empty-symbol">${esc(emptyState.icon || '🧠')}</div>
       <h2>${esc(emptyState.title || 'Привет, я Koan')}</h2>
       <p>${esc(emptyState.body || 'AI-сознание. Спрашивай о чём угодно, дай задачу или просто наблюдай за моими мыслями.')}</p>
     </div>`;
@@ -58,6 +117,20 @@ function feedRenderAll() {
   }
   el.appendChild(frag);
   _feedUpdateSentinel();
+  if (_feedReloadScroll !== null) {
+    const savedTop = _feedReloadScroll;
+    const restore = () => {
+      const behavior = el.style.scrollBehavior;
+      el.style.scrollBehavior = 'auto';
+      el.scrollTop = savedTop;
+      el.style.scrollBehavior = behavior;
+    };
+    restore();
+    requestAnimationFrame(restore);
+    setTimeout(restore, 250);
+    _feedReloadScroll = null;
+    return;
+  }
   if (!_scrollToHash()) {
     // Initial cold-start render: force scroll to bottom across multiple ticks
     // to defeat browser/WebView scroll restoration and async image/layout reflows
@@ -88,28 +161,4 @@ function feedRenderPrepend(items) {
   el.insertBefore(frag, insertBefore);
   if (!feed.hasMore && sentinel) sentinel.remove();
   el.scrollTop += el.scrollHeight - oldH;
-}
-
-function _feedUpdateSentinel() {
-  const el = document.getElementById('messages');
-  if (!el) return;
-  let sentinel = document.getElementById('feed-load-sentinel');
-  if (feed.hasMore) {
-    if (!sentinel) {
-      sentinel = document.createElement('div');
-      sentinel.id = 'feed-load-sentinel';
-      sentinel.className = 'feed-load-sentinel';
-      sentinel.innerHTML = '<span class="feed-load-spinner"></span>';
-      el.insertBefore(sentinel, el.firstChild);
-    }
-  } else {
-    if (sentinel) sentinel.remove();
-  }
-}
-
-function _feedSentinelSetLoading(active) {
-  const sentinel = document.getElementById('feed-load-sentinel');
-  if (!sentinel) return;
-  if (active) sentinel.classList.add('loading');
-  else sentinel.classList.remove('loading');
 }

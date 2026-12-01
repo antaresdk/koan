@@ -1,4 +1,4 @@
-"""Phase 1 closure — canonical execution-memory substrates.
+﻿"""Phase 1 closure — canonical execution-memory substrates.
 
 Resource-graph rollout has settled four distinct memory surfaces. Each owns
 a different phase of an action's lifetime and lives in a different sink so
@@ -17,11 +17,6 @@ from typing import Mapping
 RESOURCE_GRAPH_DIRNAME: str = "_resource_graph"
 
 # ── Substrate identifiers ────────────────────────────────────────────── #
-
-#: In-process bounded ring buffer of perception/system signals consumed by
-#: episodes/world_facts. NOT persisted — survival across restarts is
-#: intentionally not a property of this substrate.
-SUBSTRATE_SIGNAL_WINDOW: str = "signal_window"
 
 #: Append-only NDJSON ingress trace for every public tool call. One row per
 #: call with operation_id, tool, actor, args_keys, started_at, outcome.
@@ -47,7 +42,6 @@ SUBSTRATE_ASYNC_PROJECTION: str = "async_projection"
 
 
 CANONICAL_SUBSTRATES: tuple[str, ...] = (
-    SUBSTRATE_SIGNAL_WINDOW,
     SUBSTRATE_OPERATION_LEDGER,
     SUBSTRATE_EXECUTION_ENVELOPE,
     SUBSTRATE_GRAPH_EVIDENCE,
@@ -62,7 +56,7 @@ GRAPH_EVIDENCE_FILENAME: str = "evidence.jsonl"
 
 
 #: Mapping of every disk-backed substrate to its dedicated NDJSON file.
-#: ``signal_window`` and ``async_projection`` are deliberately absent — they
+#: ``async_projection`` are deliberately absent — they
 #: are not on-disk substrates.
 PERSISTENT_SINKS: Mapping[str, str] = {
     SUBSTRATE_OPERATION_LEDGER: OPERATION_LEDGER_FILENAME,
@@ -73,7 +67,6 @@ PERSISTENT_SINKS: Mapping[str, str] = {
 
 __all__ = [
     "RESOURCE_GRAPH_DIRNAME",
-    "SUBSTRATE_SIGNAL_WINDOW",
     "SUBSTRATE_OPERATION_LEDGER",
     "SUBSTRATE_EXECUTION_ENVELOPE",
     "SUBSTRATE_GRAPH_EVIDENCE",

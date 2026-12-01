@@ -1,10 +1,11 @@
 """
 AgentBaseMixin — Общие утилиты для всех агентских циклов.
 
-Устраняет дублирование между тремя агентскими циклами:
-  api/agent.py          — CLI: self_gui, general, subtask (3 цикла)
-  reflections/agent.py  — фоновые задачи (1 цикл)
-  gui_server.py         — GUI/HTTP стриминг (1 цикл)
+Устраняет дублирование между агентскими циклами и их обвязкой:
+  executor.py            — основной ReAct-цикл (agent_executor_v2.AgentExecutor)
+  agent_executor_v2.py   — сам AgentExecutor.execute
+  reflections/agent.py   — фоновые задачи (1 цикл)
+  sse_bus_adapter.py     — переходник AgentExecutor → EventBus (стриминг)
 
 Содержит ТОЛЬКО переиспользуемые утилиты (не сам цикл):
   - нормализация имён (plugin__)
@@ -142,6 +143,9 @@ def build_assistant_msg(content: str, chat_result: Dict = None) -> Dict[str, Any
     msg: Dict[str, Any] = {"role": "assistant", "content": content}
     if chat_result and chat_result.get("tool_calls"):
         msg["tool_calls"] = chat_result["tool_calls"]
+    # Провайдер просит вернуть ход мысли в истории (echo_reasoning)
+    if chat_result and chat_result.get("reasoning_content"):
+        msg["reasoning_content"] = chat_result["reasoning_content"]
     return msg
 
 

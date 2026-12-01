@@ -8,7 +8,7 @@
       tool_result/iteration/done).
     * Реализует GUI-специфичные эвристики:
         - repeat detection (повторяющийся текст в стриме)
-        - force-retry на шаге 1 при отсутствии tool_calls
+        - retry на шаге 1 при пустом ответе
         - intent-signal retry (модель «собирается» но не делает)
         - пост-шаговый hint «продолжай или дай финальный ответ»
     * Копит screenshots из результатов инструментов для последующей feed-карточки.
@@ -23,8 +23,13 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+from secret_args import redact_args
+from event_bus import EventBus, ask_telemetry, telemetry_identity, ASK_RESULT
+from logger import log
 
 
 # ── Параметры GUI-эвристик (совпадают с __react_loop_inner) ──
@@ -39,6 +44,9 @@ INTENT_WORDS = (
     "let's ", "давай", "нужно", "вызов",
     "plugin_edit", "replace", "write_file", "read_file",
 )
+
+# Вопрос в конце ответа: ход за пользователем. После «?» допустимы эмодзи и разметка.
+ENDS_WITH_QUESTION = re.compile(r"\?[^\w?]*$")
 
 SCREENSHOT_EXT = (".png", ".jpg", ".jpeg", ".webp")
 SCREENSHOT_KEYS = (
@@ -67,6 +75,7 @@ class SSEBusAdapter:
         "_collected_screenshots",
         "_collected_screenshot_contexts",
         "_last_content",
+        "_bound_nudge",
     )
 
     def __init__(
@@ -78,6 +87,7 @@ class SSEBusAdapter:
         channel: str,
         aid: int,
         max_steps: int,
+        *, _bound_nudge: Optional[str] = None,
     ):
         self._bus = bus
         self._mind = mind
@@ -86,6 +96,7 @@ class SSEBusAdapter:
         self._channel = channel
         self._aid = aid
         self._max_steps = max_steps
+        self._bound_nudge = _bound_nudge
 
         self._current_step = 0
         self._repeat_buf = ""
@@ -96,6 +107,40 @@ class SSEBusAdapter:
         self._collected_screenshots: List[str] = []
         self._collected_screenshot_contexts: List[Dict[str, str]] = []
         self._last_content = ""
+
+    def snapshot_state(self) -> dict:
+        """Export text-only retry/finalizer state; never serializes live dependencies."""
+        from agent_run_state import InvalidRunState, bounded_copy
+        if self._collected_screenshots or self._collected_screenshot_contexts:
+            raise InvalidRunState("adapter images excluded")
+        return bounded_copy({
+            "version": 1, "max_steps": self._max_steps,
+            "current_step": self._current_step, "repeat_buf": self._repeat_buf,
+            "repeat_broken": self._repeat_broken, "thinking_retries": self._thinking_retries,
+            "accumulated_log": self._accumulated_log, "feed_steps": self._feed_steps,
+            "collected_screenshots": [], "collected_screenshot_contexts": [],
+            "last_content": self._last_content,
+        })
+
+    def restore_state(self, payload: dict) -> None:
+        """Restore into a freshly bound adapter, with no historical SSE emission."""
+        from agent_run_state import InvalidRunState, bounded_copy
+        value = bounded_copy(payload)
+        reference = self.snapshot_state()
+        if type(value) is not dict or set(value) != set(reference):
+            raise InvalidRunState("adapter fields incompatible")
+        if any(type(value[key]) is not type(default) for key, default in reference.items()):
+            raise InvalidRunState("adapter field type incompatible")
+        if (value["version"] != 1 or value["max_steps"] < self._max_steps
+                or not 0 <= value["current_step"] <= self._max_steps
+                or not 0 <= value["thinking_retries"] <= MAX_THINKING_RETRIES
+                or value["collected_screenshots"] or value["collected_screenshot_contexts"]
+                or any(type(line) is not str for line in value["accumulated_log"])
+                or any(type(entry) is not dict for entry in value["feed_steps"])):
+            raise InvalidRunState("adapter state incompatible")
+        for key, item in value.items():
+            if key not in {"version", "max_steps"}:
+                setattr(self, "_" + key, item)
 
     # ─────────────────────────────────────
     # Read-only accessors (для финализации)
@@ -166,17 +211,51 @@ class SSEBusAdapter:
                     return
 
     def on_tool_call(self, name: str, args: Dict) -> None:
-        """Emit tool_call SSE + log entry."""
-        self._bus.emit_tool_call(
-            name, args, action_id=self._aid, channel=self._channel)
+        """Emit tool_call SSE + log entry.
+
+        Значения секретных аргументов маскируются ДО ``emit_tool_call`` и до
+        сборки строки журнала (ARCH-1092 §«Второй контур», точки A4 и A5):
+        SSE-событие и тело записи ленты получают копию из ``redact_args``.
+        Сам ``args`` не меняется — AgentExecutor передаёт его инструменту.
+        """
         try:
-            args_str = json.dumps(args, ensure_ascii=False, default=str)[:200]
+            identity = telemetry_identity(name, getattr(self._mind, "tools", None))
+            projection = ask_telemetry(name, identity=identity)
+        except ValueError:
+            log.warn("sse", "tool telemetry identity unavailable")
+            return
+        safe_args = projection["args"] if projection else redact_args(args)
+        if projection:
+            name = projection["name"]
+        self._bus.emit_tool_call(
+            name, safe_args, action_id=self._aid, channel=self._channel,
+            **({"_identity": identity} if isinstance(self._bus, EventBus) else {}))
+        try:
+            args_str = json.dumps(safe_args, ensure_ascii=False, default=str)[:200]
         except Exception:
-            args_str = str(args)[:200]
+            args_str = str(safe_args)[:200]
         self._accumulated_log.append(f"🔧 {name}({args_str})")
 
     def on_tool_result(self, name: str, result: Any, ok: bool) -> None:
         """Emit tool_result SSE + collect screenshots + log + step entry."""
+        try:
+            identity = telemetry_identity(name, getattr(self._mind, "tools", None))
+            projection = ask_telemetry(name, ok=ok, identity=identity)
+        except ValueError:
+            log.warn("sse", "tool telemetry identity unavailable")
+            return
+        if projection:
+            self._bus.emit_tool_result(
+                "ask_user", ASK_RESULT, action_id=self._aid, channel=self._channel,
+                **({"_identity": identity} if isinstance(self._bus, EventBus) else {}))
+            self._accumulated_log.append(ASK_RESULT)
+            from agent_base import build_step_entry
+            surrogate = {"success": projection["success"]} if "success" in projection else {}
+            entry = build_step_entry(self._current_step, "ask_user", {}, surrogate, ASK_RESULT)
+            if "success" not in projection:
+                entry.pop("success", None)
+            self._feed_steps.append(entry)
+            return
         # Сериализация для SSE и лога
         try:
             from agent_base import serialize_result, truncate_result
@@ -185,7 +264,8 @@ class SSEBusAdapter:
             result_str = str(result)[:1000]
 
         self._bus.emit_tool_result(
-            name, result_str, action_id=self._aid, channel=self._channel)
+            name, result_str, action_id=self._aid, channel=self._channel,
+            **({"_identity": identity} if isinstance(self._bus, EventBus) else {}))
         self._accumulated_log.append(f"→ {result_str[:300]}")
 
         # Step entry для feed
@@ -265,7 +345,7 @@ class SSEBusAdapter:
         content: str,
         messages: List[Dict],
     ) -> Optional[str]:
-        """Force-retry on step 1 + intent-signal retry.
+        """Retry on an empty step 1 + intent-signal retry.
 
         Args:
             step: 1-indexed current step number from AgentExecutor
@@ -276,10 +356,16 @@ class SSEBusAdapter:
             Nudge string to continue the loop, or None to accept natural stop.
         """
         stripped = content.strip()
+        if self._bound_nudge is not None:
+            # A bound graph supplies its sole fixed retry text. No live plugin,
+            # shell or credential hints become subsequent model messages.
+            return self._bound_nudge if step == 1 and not stripped else None
 
-        # Шаг 1: всегда пробуем ещё раз если не было tool_call
-        # (модель может просто рассуждать, а нам нужно действие)
-        if step == 1:
+        # Шаг 1 без текста: ответа нет вообще, пробуем ещё раз.
+        # Текст здесь не повод: промпт чата велит на вопрос и беседу отвечать
+        # без инструментов, а требование действий уводит «привет» в цикл
+        # инструментов, и страница стирает ответ на первом их результате.
+        if step == 1 and not stripped:
             plugin_hint = ""
             try:
                 names = self._mind.tools.plugin_loader.names
@@ -289,17 +375,20 @@ class SSEBusAdapter:
             except Exception:
                 pass
             return (
-                "⚠️ Ты НЕ вызвал ни одного инструмента! "
-                "Задача требует ДЕЙСТВИЙ. ДЕЙСТВУЙ.\n"
+                "⚠️ Ты НЕ вызвал ни одного инструмента и ничего не ответил. "
+                "Ответь пользователю текстом, а если нужны действия — "
+                "вызови инструмент:\n"
                 '{"tool": "имя_инструмента", "args": {...}}\n'
                 "Доступные: process_list, shell, read_file, "
                 "list_dir, tree, credential_get."
                 + plugin_hint
             )
 
-        # Intent-signal: модель «собирается» что-то сделать, но не делает
+        # Intent-signal: модель «собирается» что-то сделать, но не делает.
+        # Ответ с вопросом в конце ждёт пользователя, это не план.
         if (step < self._max_steps
                 and len(stripped) > 50
+                and not ENDS_WITH_QUESTION.search(stripped)
                 and self._thinking_retries < MAX_THINKING_RETRIES):
             lower = stripped.lower()
             if any(w in lower for w in INTENT_WORDS):

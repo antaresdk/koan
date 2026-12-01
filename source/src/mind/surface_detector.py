@@ -168,7 +168,8 @@ class SurfaceDetector:
           - action_inventory: подсказки control_primitives для этой поверхности
           - belongs_to_node_id: device_node_id (входной аргумент, для удобства)
 
-        Не пишет в БД. Это pure-функция, используется surface_identity.
+        Не пишет в БД. Это pure-функция; её звал surface_identity, снятый вместе
+        со старым графом (ГР-13), и вызывающих в ядре у неё нет.
         """
         pkg_l = (package or "").lower()
         act_l = (activity or "").lower()

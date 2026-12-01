@@ -1,7 +1,7 @@
 """Screen-video perception processor (autonomy phase 9).
 
 Polls a screenshot-producing callable on each ``scan_once`` and emits
-``external_signal`` events into the supplied ``SignalWindow`` whenever
+``external_signal`` events into the supplied ``standalone recognition callback`` whenever
 the perceptual hash of the current frame differs from the previous one
 by at least ``hamming_threshold`` bits.
 
@@ -16,7 +16,7 @@ Design notes:
       detected. Failures (any exception, empty / non-string return) are
       silently swallowed — the event is still emitted with no caption.
     - ``min_interval_sec`` provides a hard floor between emissions to
-      avoid flooding ``signal_window`` during animations.
+      avoid flooding ``on_scene_change`` during animations.
 """
 from __future__ import annotations
 
@@ -33,14 +33,13 @@ def _phash_bytes(data: bytes) -> Optional[int]:
     emit a generic scene-change event from raw byte length comparison.
     """
     try:
-        from io import BytesIO
-
+        from mind.recorder.frames import derived_frame
         from PIL import Image  # type: ignore[import-untyped]
     except Exception:
         return None
     try:
-        with Image.open(BytesIO(data)) as img:
-            small = img.convert("L").resize((9, 8), Image.BILINEAR)
+        with derived_frame(data).view(spec={"mode": "L", "size": (9, 8),
+                                              "resample": Image.BILINEAR}) as small:
             if hasattr(small, "get_flattened_data"):
                 pixels = list(small.get_flattened_data())
             else:
@@ -75,7 +74,7 @@ class ScreenVideoProcessor:
     """Perceptual-hash polling over screenshots.
 
     Args:
-        signal_window: Object with a ``write(kind, ts, source_device_id,
+        on_scene_change: Dedicated durable recognition callback receiving caption,
             payload, provenance)`` method.
         screenshot_fn: Callable returning ``bytes`` of an encoded image
             (PNG/JPEG). May raise — exceptions are caught and reported
@@ -94,14 +93,14 @@ class ScreenVideoProcessor:
     def __init__(
         self,
         *,
-        signal_window,
+        on_scene_change,
         screenshot_fn: Callable[[], bytes],
         caption_fn: Optional[Callable[[bytes], str]] = None,
         hamming_threshold: int = 6,
         min_interval_sec: float = 1.5,
         source_device_id: str = "host",
     ):
-        self._sw = signal_window
+        self._on_scene_change = on_scene_change
         self._shot = screenshot_fn
         self._caption = caption_fn
         self._threshold = max(1, min(64, int(hamming_threshold)))
@@ -173,22 +172,11 @@ class ScreenVideoProcessor:
         if caption:
             payload["caption"] = caption[:240]
 
-        try:
-            ev = self._sw.write(
-                "external_signal",
-                float(now_ts),
-                self._device,
-                payload,
-                {"source": "screen_video"},
-            )
-            sig_id = getattr(ev, "signal_id", None)
-            if sig_id:
-                result.emitted_signal_id = str(sig_id)
-        except Exception:
-            result.skipped_reason = "signal_window_rejected"
-            self._last_hash = h
-            self._last_size = size
-            return result
+        delivery_id = self._on_scene_change(caption=caption, ts=float(now_ts),
+            device_id=self._device, hamming_distance=int(dist), size_bytes=int(size))
+        if not delivery_id:
+            raise RuntimeError("screen recognition delivery unavailable")
+        result.emitted_signal_id = str(delivery_id)
 
         result.scene_changed = True
         result.caption = caption

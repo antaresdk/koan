@@ -429,9 +429,10 @@ class SelfReviewMixin:
         2. mode_models["vision_llm"] — общая vision-модель (профиль или Ollama)
            Если vision_llm задан, но не может использоваться — НЕ ищем дальше
            (чтобы не тратить деньги на облачный fallback неявно)
-        3. Локальные Ollama-модели с vision (авто-детекция через /api/show)
-        4. Поиск среди cloud профилей с supports_vision (только если нет vision_llm)
-        5. Текущий провайдер (если поддерживает vision)
+        3. Текущий (дефолтный) провайдер — если его модель поддерживает
+           vision, используем её и не ищем другие локальные модели
+        4. Локальные Ollama-модели с vision (авто-детекция через /api/show)
+        5. Поиск среди cloud профилей с supports_vision (только если нет vision_llm)
 
         Возвращает (provider, model_name, compat) или None.
         """
@@ -492,7 +493,25 @@ class SelfReviewMixin:
                 f"и не поддерживает vision — vision отключён")
             return None  # Явно задан но не работает → не ищем дальше
 
-        # 3. Авто-детекция: ищем локальную Ollama-модель с vision
+        # 3. Дефолтный провайдер: если выставленная в настройках модель
+        # сама поддерживает vision (например qwen3.5:9b) — берём её,
+        # не подменяя другой локальной vision-моделью.
+        default_compat = (
+            getattr(self, '_ollama_compat', None)
+            or getattr(self, '_model_compat', None)
+            or {}
+        )
+        default_provider = self._llm_provider
+        if default_provider and default_compat.get("supports_vision"):
+            model = (
+                getattr(self, '_ollama_model', "")
+                or default_compat.get("model_id", "unknown")
+            )
+            log.ok("self_review",
+                f"Vision LLM: используется дефолтная модель '{model}'")
+            return (default_provider, model, default_compat)
+
+        # 4. Авто-детекция: ищем локальную Ollama-модель с vision
         # Проверяем Ollama независимо от текущего провайдера —
         # даже если основной провайдер cloud, Ollama может работать локально.
         host = self._base_config.get("host", "localhost")
@@ -519,7 +538,7 @@ class SelfReviewMixin:
         except Exception:
             pass
 
-        # 4. Ищем среди cloud профилей модель с supports_vision
+        # 5. Ищем среди cloud профилей модель с supports_vision
         profiles = self._base_config.get("model_profiles", {})
         for key, profile in profiles.items():
             prof_compat = profile.get("compat", {})
@@ -527,13 +546,6 @@ class SelfReviewMixin:
                 result = self._get_or_create_provider(key)
                 if result:
                     return result[:3]
-
-        # 5. Проверяем текущий провайдер
-        compat = getattr(self, '_model_compat', None) or {}
-        provider = self._llm_provider
-        if provider and compat.get("supports_vision"):
-            model = compat.get("model_id", "unknown")
-            return (provider, model, compat)
 
         return None
 

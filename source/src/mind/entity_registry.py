@@ -699,7 +699,7 @@ _KNOWN_TYPES: tuple[EntityTypeDef, ...] = (
     EntityTypeDef(
         type_id="control_primitives", title="Control Primitives", icon="🕹",
         description="Learned reusable recovery and control actions.",
-        owner_module="reflections/modes/resource_learn",
+        owner_module="primitive_library",
         audit_protected=True,
         descriptor=DescriptorConfig(
             tags=("control", "primitive", "recovery"),
@@ -723,8 +723,8 @@ _KNOWN_TYPES: tuple[EntityTypeDef, ...] = (
                 "Primitive kind: tap_xy | swipe | dom_click | dom_fill | hotkey | "
                 "shell_cmd | relay_unlock | wake_screen | open_app | adb_shell | ... — RG-5"
             ),
-            "belongs_to_node_id": "FK → resource_nodes (device/application/website) — RG-5",
-            "belongs_to_surface_id": "Optional FK → surfaces (если primitive surface-specific) — RG-5",
+            "belongs_to_node_id": "Optional device/node label supplied by the producer; not a graph FK",
+            "belongs_to_surface_id": "Optional koan.graph.v1 surface key; empty until linked",
             "args_schema": "JSON Schema-like dict {arg_name: {type, required, description}} — RG-5",
             "executor_ref": "Executor reference {plugin: 'satellite_explore', action: 'tap_xy'} — RG-5",
             "signature": "Dedup signature: f'{kind}:{belongs}[:{disc}]' — RG-5",
@@ -754,9 +754,9 @@ _KNOWN_TYPES: tuple[EntityTypeDef, ...] = (
             "recipe_kind": (
                 "Recipe kind: unlock | open_app | navigate | system_action | composed"
             ),
-            "belongs_to_node_id": "FK → resource_nodes (typically device or application)",
-            "from_surface_id": "Optional starting surface",
-            "to_surface_id": "Optional destination surface",
+            "belongs_to_node_id": "Optional device/node label supplied by the producer; not a graph FK",
+            "from_surface_id": "Optional koan.graph.v1 starting surface key; empty until linked",
+            "to_surface_id": "Optional koan.graph.v1 destination surface key; empty until linked",
             "steps": (
                 "List of step dicts: "
                 "[{primitive_id, args, on_failure, optional}] — executed sequentially"
@@ -776,7 +776,7 @@ _KNOWN_TYPES: tuple[EntityTypeDef, ...] = (
     EntityTypeDef(
         type_id="resource_capabilities", title="Resource Capabilities", icon="🧩",
         description="Learned capability profiles derived from runtime observations.",
-        owner_module="reflections/modes/resource_learn",
+        owner_module="capability_library",
         audit_protected=True,
         descriptor=DescriptorConfig(
             tags=("resource", "capability", "runtime"),
@@ -806,156 +806,24 @@ _KNOWN_TYPES: tuple[EntityTypeDef, ...] = (
         },
     ),
     EntityTypeDef(
-        type_id="resource_nodes", title="Resource Nodes", icon="🕸",
-        description="Graph-ready resource node candidates derived from runtime observations.",
-        owner_module="reflections/modes/resource_learn",
+        type_id="resource_surfaces", title="Resource Surfaces",
+        description="Navigation memory owned by ResourceConnector.",
+        owner_module="resource_connector",
         audit_protected=True,
-        descriptor=DescriptorConfig(
-            tags=("resource", "node", "runtime"),
-            tag_sources=("data.resource_id", "data.status"),
-            short_template="🕸 {title} [{data.status}]",
-            full_template="🕸 {title}\nResource: {data.resource_id}\nStatus: {data.status}\n{data.summary}",
-            content_fields=("data.summary",),
-        ),
-        schema={
-            "node_id": "Node id",
-            "node_kind": "Node kind: device|application|account|service|website|workspace|surface",
-            "resource_id": "Resource id",
-            "target_ref": "Target ref",
-            "target_id": "Target id",
-            "status": "Status",
-            "summary": "Summary",
-            "success_rate": "Success rate",
-            "effect_failure_rate": "Effect failure rate",
-            "normalized_key": "Stable identity key (canonical form, e.g. lowercased URL or device serial) — RG-1",
-            "parent_node_id": "Optional parent node id (e.g. application → device) — RG-1",
-            "device_ref": "Optional device reference (host/owner device for this node) — RG-1",
-            # RG-7 lifecycle:
-            "last_verified_at": "ISO timestamp of last successful verification — RG-7",
-            "lifecycle_state": "Lifecycle state: fresh|stale|suspect|broken|inactive|tombstoned|purged — RG-7",
-            "pinned": "If true, GC never demotes/removes this entry — RG-7",
-        },
     ),
     EntityTypeDef(
-        type_id="resource_edges", title="Resource Edges", icon="🪢",
-        description="Graph-ready resource edge candidates derived from runtime observations.",
-        owner_module="reflections/modes/resource_learn",
+        type_id="resource_navigation_transitions", title="Resource Navigation Transitions",
+        description="Navigation memory owned by ResourceConnector.",
+        owner_module="resource_connector",
         audit_protected=True,
-        descriptor=DescriptorConfig(
-            tags=("resource", "edge", "runtime"),
-            tag_sources=("data.edge_kind", "data.status"),
-            short_template="🪢 {title} [{data.status}]",
-            full_template="🪢 {title}\nEdge: {data.edge_kind}\nTarget: {data.target_ref}\n{data.summary}",
-            content_fields=("data.summary",),
-        ),
-        schema={
-            "source_node_id": "Source node id",
-            "target_node_id": "Target node id",
-            "edge_kind": (
-                "Edge kind: hosts | client_of | signed_in_on | uses_account | "
-                "same_logical_resource_as | installed_on | resource_to_surface | "
-                "depends_on | blocks_input_to | composed_of | preferred_client_for"
-            ),
-            "target_ref": "Target ref",
-            "status": "Status",
-            "summary": "Summary",
-            "evidence": "Optional evidence record (source_event, payload digest, ts) — RG-2",
-            # RG-7 lifecycle:
-            "last_verified_at": "ISO timestamp of last successful verification — RG-7",
-            "lifecycle_state": "Lifecycle state: fresh|stale|suspect|broken|inactive|tombstoned|purged — RG-7",
-            "pinned": "If true, GC never demotes/removes this entry — RG-7",
-        },
-    ),
-    EntityTypeDef(
-        type_id="surfaces", title="Surfaces", icon="🪟",
-        description="Concrete UI surfaces (lock, launcher, app screens, web pages) with multichannel fingerprint — RG-4.",
-        owner_module="surface_identity",
-        audit_protected=True,
-        descriptor=DescriptorConfig(
-            tags=("resource", "surface", "runtime"),
-            tag_sources=("data.surface_kind", "data.status"),
-            short_template="🪟 {title} [{data.surface_kind}]",
-            full_template=(
-                "🪟 {title}\nKind: {data.surface_kind}\n"
-                "Belongs to: {data.belongs_to_node_id}\n{data.summary}"
-            ),
-            content_fields=("data.summary",),
-        ),
-        schema={
-            "surface_id": "Stable surface id (e.g. 'device:huawei:lock')",
-            "surface_kind": (
-                "Surface kind: lock | launcher | app_main | app_inner | "
-                "system_overlay | dialog | web_page"
-            ),
-            "belongs_to_node_id": "FK → resource_nodes (device/application/website node)",
-            "fingerprint": (
-                "Multichannel fingerprint dict: "
-                "{version, channels: {package, activity, title_pattern, "
-                "text_tokens, anchors, ui_tree_hash, visual_embedding_ref, "
-                "action_inventory}} — RG-4"
-            ),
-            "blocks_input_to": (
-                "List of node_ids whose input is blocked by this surface; "
-                "['*'] means blocks the entire device (lockscreen) — RG-4"
-            ),
-            "action_inventory": "List of action primitives applicable on this surface — RG-4",
-            "status": "Status: active | stale | drift_suspect",
-            "summary": "Human-readable summary",
-            "first_seen": "ISO timestamp of first observation",
-            "last_seen": "ISO timestamp of last observation",
-            "surface_confidence": "Rolling visual confidence in [0,1] for this surface fingerprint",
-            "reference_screenshots": "FIFO list of up to 5 screenshot paths used as visual references",
-            "match_count": "Count of confirming visual matches",
-            "mismatch_count": "Count of visual mismatches / drift observations",
-            "consecutive_confirmations": "Current streak of confirming observations",
-            "consecutive_misses": "Current streak of drift observations",
-            "last_visual_verdict": "Latest verification verdict: unknown | confirmed | drift",
-            "dynamic_regions": "Optional list of screen regions ignored as highly dynamic",
-            "ignore_regions": "Optional list of regions excluded from matching",
-            # RG-7 lifecycle:
-            "last_verified_at": "ISO timestamp of last successful verification — RG-7",
-            "lifecycle_state": "Lifecycle state: fresh|stale|suspect|broken|inactive|tombstoned|purged — RG-7",
-            "pinned": "If true, GC never demotes/removes this entry — RG-7",
-        },
-    ),
-    EntityTypeDef(
-        type_id="surface_transitions", title="Surface Transitions", icon="↪",
-        description="Observed transitions between surfaces (action_primitive_ref → from→to) — RG-4.",
-        owner_module="surface_identity",
-        audit_protected=True,
-        descriptor=DescriptorConfig(
-            tags=("resource", "surface", "transition", "runtime"),
-            tag_sources=("data.action_primitive_ref",),
-            short_template="↪ {data.from_surface_id} → {data.to_surface_id}",
-            full_template=(
-                "↪ {data.from_surface_id} → {data.to_surface_id}\n"
-                "Action: {data.action_primitive_ref}\n{data.summary}"
-            ),
-            content_fields=("data.summary",),
-        ),
-        schema={
-            "from_surface_id": "Source surface id",
-            "to_surface_id": "Destination surface id",
-            "action_primitive_ref": "Optional control_primitive id that caused the transition",
-            "outcome": "Transition outcome: positive | negative | neutral | unknown",
-            "evidence": "Optional evidence record (source_event, ts) — RG-4",
-            "attempts": "Counter — number of times this transition was observed",
-            "first_seen": "ISO timestamp of first observation",
-            "last_seen": "ISO timestamp of last observation",
-            "summary": "Human-readable summary",
-            # RG-7 lifecycle:
-            "last_verified_at": "ISO timestamp of last successful verification — RG-7",
-            "lifecycle_state": "Lifecycle state: fresh|stale|suspect|broken|inactive|tombstoned|purged — RG-7",
-            "pinned": "If true, GC never demotes/removes this entry — RG-7",
-        },
     ),
     EntityTypeDef(
         type_id="memory_tombstones", title="Memory Tombstones", icon="🪦",
-        description="Soft-deleted graph entries awaiting purge after grace period — RG-7.",
+        description="Shared memory tombstones; ordinary cleanup handles control primitives and recipes.",
         owner_module="lifecycle_manager",
         audit_protected=True,
         descriptor=DescriptorConfig(
-            tags=("graph", "tombstone", "gc"),
+            tags=("memory", "tombstone", "gc"),
             tag_sources=("data.entity_type", "data.reason"),
             short_template="🪦 {data.entity_type}:{data.entry_ref}",
             full_template=(
@@ -966,12 +834,36 @@ _KNOWN_TYPES: tuple[EntityTypeDef, ...] = (
             content_fields=("data.reason",),
         ),
         schema={
-            "entity_type": "Source entity type (e.g. surfaces, resource_nodes)",
-            "entry_ref": "Stable identity (signature/node_id/surface_id)",
+            "entity_type": "Source entity type (control_primitives or recipes)",
+            "entry_ref": "Stable identity (signature/primitive_id/recipe_id)",
             "reason": "Why tombstoned: stale_too_long | broken_unrecoverable | manual",
             "tombstoned_at": "ISO timestamp of tombstone creation",
+            "retention_class": "Retention class the purge horizon was taken from",
             "purge_after": "ISO timestamp after which entry is eligible for purge",
-            "snapshot": "Optional snapshot dict of last data before tombstone",
+            # Слепка данных узла здесь нет намеренно (T-2599): данные живут в
+            # записи узла и уходят вместе с ней при purge.
+        },
+    ),
+    EntityTypeDef(
+        type_id="service_config", title="Service Config", icon="🛠",
+        description=(
+            "Runtime feature flags and per-service settings (curiosity budget, "
+            "recovery loop, recovery metrics, curiosity weights)."
+        ),
+        owner_module="resource_connector",
+        audit_protected=True,
+        descriptor=DescriptorConfig(
+            tags=("config", "runtime", "service"),
+            tag_sources=("data.service",),
+            short_template="🛠 {title}",
+            full_template="🛠 {title}\nService: {data.service}\n{description}",
+            content_fields=("description",),
+        ),
+        schema={
+            "service": "Service key: runtime | telegram | ...",
+            "recovery_loop_enabled": "runtime: action-effect recovery loop opt-in",
+            "curiosity": "runtime: curiosity settings (enabled, daily_budget, budget_state, policy)",
+            "recovery_metrics": "runtime: recovery loop counters",
         },
     ),
     EntityTypeDef(
@@ -1521,6 +1413,7 @@ _KNOWN_TYPES: tuple[EntityTypeDef, ...] = (
             "capabilities": "Device capabilities (camera, mic, gps, ...)",
             "last_sync": "Last sync timestamp",
             "status": "paired / syncing / offline",
+            "relay_device_id": "Relay id of the device (relay_connect); device outcomes name this entry",
         },
     ),
     EntityTypeDef(
@@ -1832,7 +1725,7 @@ _KNOWN_TYPES: tuple[EntityTypeDef, ...] = (
             "value_hmac": "Stable HMAC-SHA256 hex digest for matching",
             "role_hint": "Optional semantic hint such as recipient or sender",
             "evidence_refs": "Supporting event or observation refs",
-            "surface_id": "Surface where the identifier was seen",
+            "surface_id": "Free-form place label where the identifier was seen; not an entity FK",
             "recorded_action_id": "Originating recorded_action entry id",
             "ts": "Unix timestamp of the sighting",
             "confidence": "Classifier confidence in [0..1]",
@@ -2025,7 +1918,7 @@ _KNOWN_TYPES: tuple[EntityTypeDef, ...] = (
         schema={
             "kind": "Inventory category: app/device/project/resource/domain/folder/account",
             "surface_label": "Resource Graph or UI surface label if known",
-            "linked_resource_id": "Optional linked resource_nodes entry id",
+            "linked_resource_id": "Optional koan.graph.v1 resource key; empty until linked",
             "linked_capability_ids": "Capability ids associated with this inventory item",
             "discovered_via": "bootstrap_scan / episode / user_request / curiosity_probe",
             "first_seen_ts": "ISO-8601 timestamp of first discovery",
@@ -2037,7 +1930,7 @@ _KNOWN_TYPES: tuple[EntityTypeDef, ...] = (
     ),
     EntityTypeDef(
         type_id="episode", title="Episodes", icon="🎞",
-        description="Compressed semantic episodes derived from the short-lived signal window.",
+        description="Canonical semantic episodes and verified action receipts.",
         owner_module="reflections/modes/episode_compressor",
         descriptor=DescriptorConfig(
             tags=("episode", "session", "behavior"),
@@ -2063,7 +1956,12 @@ _KNOWN_TYPES: tuple[EntityTypeDef, ...] = (
             "surface_label": "Surface label at the moment of the episode",
             "summary": "Short episode summary",
             "signals": "Compact signal counters and aggregates",
-            "cause_signal_id": "SignalWindow event id chosen as the cause",
+            "cause_action_id": "Verified preceding own action id, otherwise absent",
+            "causality": "verified or unknown; never inferred from timestamp proximity",
+            "actor": "Proven actor of the action",
+            "action_id": "Stable own action id",
+            "receipt_id": "Stable delivery id for idempotent action receipt",
+            "status": "started/succeeded/failed/blocked",
             "effect_lag_ms": "Delay between cause and visible effect",
             "linked_observations": "Optional references to runtime observations",
             "parent_episode_id": "Optional parent episode id",
@@ -2102,6 +2000,56 @@ _KNOWN_TYPES: tuple[EntityTypeDef, ...] = (
         },
     ),
     EntityTypeDef(
+        type_id="device_activity", title="Device Activity", icon="📱",
+        description="Per-device activity state for multi-device observation policy.",
+        owner_module="device_activity",
+        schema={
+            "device_node_id": "Stable device graph node id",
+            "state": "active | idle | locked | offline | unknown",
+            "since": "ISO timestamp when current state began",
+            "last_signal_at": "ISO timestamp of last activity signal",
+            "last_signal_kind": "host_input | user_present | screen_changed | …",
+            "is_user_device": "Whether this device belongs to the user",
+            "policy": "{explore: allowed|forbidden|wifi_only, wake: bool}",
+        },
+    ),
+    EntityTypeDef(
+        type_id="user_activity_log", title="User Activity Log", icon="📓",
+        description="Passive observation sessions of what the user is doing.",
+        owner_module="user_activity_log",
+        schema={
+            "session_id": "Stable session id (ual:…)",
+            "started_at": "ISO timestamp",
+            "ended_at": "ISO timestamp when closed",
+            "device_node_id": "Device scope",
+            "primary_kind": "AUL activity kind",
+            "confidence": "Classifier confidence 0..1",
+            "surfaces": "Surface ids observed in session",
+            "transitions_count": "Surface transitions during session",
+            "summary": "Human-readable session summary",
+            "evidence": "{screenshots, vision}",
+            "status": "active | closed",
+        },
+    ),
+    EntityTypeDef(
+        type_id="observation", title="Observations", icon="👁",
+        description="Normalized vision/screen observations for passive inference.",
+        owner_module="observation_pipeline",
+        schema={
+            "surface_id": "Observed surface",
+            "ts": "Capture timestamp",
+            "package": "Foreground process/package at capture",
+            "window_title": "Foreground window title at capture",
+            "state": "active_work | idle | private",
+            "activity_kind": "Heuristic AUL kind at capture",
+            "screenshot_path": "Path to the captured screenshot",
+            "vision_status": "pending | done",
+            "vision_kind": "Inferred vision category",
+            "salient_text": "Redacted salient vision text",
+            "app_class": "Application class at observation time",
+        },
+    ),
+    EntityTypeDef(
         type_id="curiosity_candidate", title="Curiosity Candidates", icon="🧭",
         description="Frontier queue entries describing what autonomy should learn next.",
         owner_module="reflections/modes/gap_detector",
@@ -2126,6 +2074,11 @@ _KNOWN_TYPES: tuple[EntityTypeDef, ...] = (
             "attempts": "How many probe attempts were made",
             "last_outcome": "info_gained / no_change / blocked / failed",
             "created_via": "What detector or rule created this candidate",
+            "priority_source": "conscious | subconscious — who queued this scan target",
+            "scan_target": "Structured scan target {device_node_id, package, activity, surface_id, fingerprint, execution_route}",
+            "event_kind": "unscanned_area when emitted from surface_match miss",
+            "campaign_id": "Optional collection correlation label; not an entity FK",
+            "collection_priority": "normal | high | urgent boost for curiosity selector",
         },
     ),
     EntityTypeDef(
@@ -2685,7 +2638,7 @@ _KNOWN_TYPES: tuple[EntityTypeDef, ...] = (
             "mode": (
                 "Mode that produced the action: chat | task | review | reflect | learn | "
                 "audit | housekeep | digest | self_review | rebalance | strategy | "
-                "research | context_process | knowledge_process | resource_learn | "
+                "research | context_process | knowledge_process | "
                 "channel_sync | monitor | …"
             ),
             "kind": "text | vision",

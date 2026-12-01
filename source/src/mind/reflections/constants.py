@@ -49,8 +49,6 @@ MODE_MONITOR          = "monitor"
 MODE_CHANNEL_SYNC     = "channel_sync"
 MODE_DEVICE_PATTERNS  = "device_patterns"
 MODE_DEVICE_LEARN     = "device_learn"
-MODE_RESOURCE_LEARN   = "resource_learn"
-MODE_RESOURCE_GRAPH_TASK = "resource_graph_task"
 MODE_RECIPE_BUILDER   = "recipe_builder"
 MODE_GOALS_PLANNER    = "goals_planner"
 
@@ -88,7 +86,6 @@ KNOWLEDGE_PROCESS_INTERVAL = 12  # каждые 12 циклов (~1.2 часа)
 SELF_REVIEW_INTERVAL = 120   # каждые 120 циклов (~12 часов)
 DEVICE_PATTERNS_INTERVAL = 144  # каждые 144 цикла (~раз в сутки при 10-мин ритме)
 DEVICE_LEARN_INTERVAL    = 3    # частое изучение устройства (stale/partial)
-RESOURCE_LEARN_INTERVAL  = 4    # частый анализ runtime-paths ресурсов
 STRATEGY_INTERVAL = 15  # каждые 15 циклов — чаще пересматриваем фокус
 
 # ─── Минимальные временные интервалы (секунды) ───
@@ -101,7 +98,6 @@ KNOWLEDGE_PROCESS_MIN_SECONDS = 3600   # 1 час минимум между об
 RESEARCH_MIN_SECONDS          = 900    # 15 минут минимум между исследованиями
 LEARN_MIN_SECONDS             = 900    # 15 минут минимум между обучениями
 DEVICE_LEARN_MIN_SECONDS      = 60     # 1 минута между изучениями устройства
-RESOURCE_LEARN_MIN_SECONDS    = 180    # 3 минуты между проходами resource_learn
 MONITOR_MIN_SECONDS           = 300    # 5 минут минимум между проверками каналов
 CHANNEL_SYNC_MIN_SECONDS      = 180    # 3 минуты минимум между синками messenger-каналов
 
@@ -113,7 +109,6 @@ DEFAULT_BALANCE_WEIGHTS = {
     # ── weighted (конкурируют в weighted-pool, их сумма ~ 1.0) ──
     "reflect":            0.06,
     "task":               0.12,
-    "resource_graph_task": 0.08,
     "review":             0.10,
     "context_process":    0.05,
     "research":           0.08,
@@ -129,12 +124,11 @@ DEFAULT_BALANCE_WEIGHTS = {
     "channel_sync":       0.06,   # периодический, resource sync
     "device_patterns":    0.03,   # M5.4: раз в сутки
     "device_learn":       0.18,   # частое изучение устройства (stale/partial карты)
-    "resource_learn":     0.08,   # on-demand анализ нестабильных resource runtime paths
 }
 
 # Очередь обработки (context_process — между review и task)
 # channel_sync — периодический (cron-образный), не в weighted-pool
 DEFAULT_QUEUE_ORDER = [
-    "review", "context_process", "task", "resource_graph_task", "research", "reflect", "learn",
-    "recipe_builder", "device_learn", "resource_learn", "housekeep", "knowledge_process", "audit",
+    "review", "context_process", "task", "research", "reflect", "learn",
+    "recipe_builder", "device_learn", "housekeep", "knowledge_process", "audit",
     "strategy", "self_review", "digest", "channel_sync", "device_patterns"]

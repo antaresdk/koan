@@ -1,8 +1,9 @@
 """
 Tool Normalizer — единственное место нормализации вызовов инструментов.
 
-Все агентские циклы (executor, agent_service, api/agent) используют
-эти функции для приведения tool_calls к каноническому виду:
+Все агентские циклы (executor.py, reflections/agent.py — через
+mind.tools.call/_tools_manager.call) используют эти функции для приведения
+tool_calls к каноническому виду:
   1. write_file redirect  — если content содержит JSON tool call
   2. Tool redirects       — screenshot → screen_look и т.д.
   3. Cloud API rename     — plugin__ → plugin:
@@ -37,15 +38,19 @@ TOOL_ARG_REROUTE = {
 #  Fuzzy name resolution
 # ═══════════════════════════════════════════════════════════
 
-def resolve_tool_name(name: str, registry: dict) -> str | None:
-    """Нормализация имени инструмента из нативных tool_calls.
+_TOOL_NAME_PREFIXES = ("tool_", "tool:", "tool.", "tools:", "tools_", "tools.")
 
-    Модель может генерировать неточные имена:
-      tool_list_dir → list_dir,  web_search → plugin:web_search,
-      python → run_python,  tool:pip_install → pip_install, и т.д.
+
+def strip_tool_name_prefixes(name: str) -> str:
+    """Имя без обёрток, которые модель ставит перед инструментом.
+
+    ``tool_x`` / ``tools.x`` / ``koan.x`` → ``x``. Это первая ступень
+    :func:`resolve_tool_name`; её же читает гейт отправки цикла агента
+    (``agent_executor_v2.forbidden_side_effect_reason``), чтобы сверять то имя,
+    к которому диспетчер сведёт вызов, а не сырое (I17, T-2037).
     """
     bare = name
-    for prefix in ("tool_", "tool:", "tool.", "tools:", "tools_", "tools."):
+    for prefix in _TOOL_NAME_PREFIXES:
         if bare.startswith(prefix):
             bare = bare[len(prefix):]
             break
@@ -53,6 +58,17 @@ def resolve_tool_name(name: str, registry: dict) -> str | None:
     # namespace.function → function
     if "." in bare:
         bare = bare.rsplit(".", 1)[-1]
+    return bare
+
+
+def resolve_tool_name(name: str, registry: dict) -> str | None:
+    """Нормализация имени инструмента из нативных tool_calls.
+
+    Модель может генерировать неточные имена:
+      tool_list_dir → list_dir,  web_search → plugin:web_search,
+      python → run_python,  tool:pip_install → pip_install, и т.д.
+    """
+    bare = strip_tool_name_prefixes(name)
 
     for candidate in (
         bare,

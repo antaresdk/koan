@@ -9,11 +9,11 @@ Pure-function monitor over hard-capped data directories. Не выполняет
 Источник правды для границ — раздел "И-1. Hard caps на диск" в
 ``docs/strategy/AUTONOMY_ROADMAP_2026-04-25.md``. Дефолты:
 
-* ``_signal_window/`` ≤ 200 МБ (ring)
-* ``_perception_raw/`` ≤ 1 ГБ + TTL ≤ 30 с
 * ``_logs/`` ≤ 5 ГБ
 * ``_screenshots/`` ≤ 2 ГБ
 * ``_vectors/`` soft 1 ГБ / hard 2 ГБ
+
+Standalone recorder manages its own raw storage; main defaults exclude it.
 """
 from __future__ import annotations
 
@@ -66,8 +66,6 @@ def default_budgets(data_root: Path) -> tuple[DirBudget, ...]:
     """Возвращает дефолтную конфигурацию И-1 поверх ``data_root``."""
     root = Path(data_root)
     return (
-        DirBudget("signal_window", root / "_signal_window", 200 * _MB, 200 * _MB),
-        DirBudget("perception_raw", root / "_perception_raw", 1 * _GB, 1 * _GB),
         DirBudget("logs", root / "_logs", 5 * _GB, 5 * _GB),
         DirBudget("screenshots", root / "_screenshots", 2 * _GB, 2 * _GB),
         DirBudget("vectors", root / "_vectors", 1 * _GB, 2 * _GB),

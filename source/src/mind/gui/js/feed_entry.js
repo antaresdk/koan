@@ -163,13 +163,36 @@ const _feedEntryJsIdArg = value => {
   return JSON.stringify(String(value ?? '')).replace(/"/g, '&quot;');
 };
 
+function _feedTitleRepeatsBody(item, bodyHtml) {
+  if (item.type !== 'koan_response' || !item.title || !bodyHtml) return false;
+  const normalize = value => String(value).replace(/\s+/g, ' ').trim();
+  const original = normalize(item.title);
+  const shortened = /(?:…|\.{3})$/.test(original);
+  const title = shortened ? original.replace(/(?:…|\.{3})$/, '').trim() : original;
+  if (!title) return false;
+  // A template keeps rendered Markdown inert while comparing its visible text.
+  const fragment = document.createElement('template');
+  fragment.innerHTML = bodyHtml;
+  // textContent alone joins adjacent paragraphs and headings without a separator.
+  fragment.content.querySelectorAll('br, p, h1, h2, h3, h4, h5, h6, li, pre, blockquote').forEach(node => {
+    node.before(' ');
+    node.after(' ');
+  });
+  return [normalize(item.body), normalize(fragment.content.textContent)].some(body => {
+    if (body === title) return true;
+    if (!body.startsWith(title)) return false;
+    // Only an explicit ellipsis may cut a word (the executor truncates long replies).
+    return shortened || !/[\p{L}\p{N}_]/u.test(body.charAt(title.length));
+  });
+}
+
 function createFeedEntry(item) {
   const icon = FEED_ICONS[item.type] || FEED_ICONS.default || '📌';
   const label = FEED_LABELS[item.type] || item.type;
   const itemIdArg = _feedEntryJsIdArg(item.id);
   const sel = feed.selectedIds.has(item.id) ? ' selected' : '';
   const isBg = !CHAT_TYPES.has(item.type);
-  // ── Driver classification: system / llm (text) / vision ──
+  // Human authorship is independent of transport and attached processing metadata.
   // Vision: запись является результатом vision-LLM вызова (распознаёт
   // изображение). Сигналы: llm_context.kind=='vision' ИЛИ имя модели
   // совпадает с известным vision-паттерном.
@@ -185,14 +208,16 @@ function createFeedEntry(item) {
   const _hasLlmModel = !!_d.llm_model;
   const _isChatLlm = item.type === 'koan_response';
   let driver;
-  if (_kind === 'vision' || (_modelIsVision && _hasLlmCtx)) {
+  if (item.type === 'user_message' || item.type === 'user_answer') {
+    driver = 'user';
+  } else if (_kind === 'vision' || (_modelIsVision && _hasLlmCtx)) {
     driver = 'vision';
   } else if (_hasLlmCtx || _hasLlmModel || _isChatLlm) {
     driver = 'llm';
   } else {
     driver = 'system';
   }
-  const isLlmDriven = driver !== 'system';
+  const isLlmDriven = driver === 'llm' || driver === 'vision';
   const driverCls = ` ${driver}-driven`;
   const div = document.createElement('div');
   div.className = `feed-entry type-${item.type}${sel}${isBg ? ' bg-entry' : ''}${driverCls}`;
@@ -236,16 +261,16 @@ function createFeedEntry(item) {
       const cIcon = FEED_CTX_ICONS[ctx.type] || '📎';
       const cTitle = esc(ctx.title ? _trimLabel(ctx.title) : (ctx.ref || ctx.type));
       if (ctx.type === 'screenshot') {
-        return `<span class="context-chip ctx-screenshot" onclick="event.stopPropagation();_openContextPanel(${JSON.stringify(ctx).replace(/"/g, '&quot;')})" style="cursor:pointer">${cIcon} ${cTitle}</span>`;
+        return `<span class="context-chip ctx-screenshot" onclick="event.stopPropagation();_openContextPanel(${JSON.stringify(ctx).replace(/"/g, '&quot;')})">${cIcon} ${cTitle}</span>`;
       }
       if (ctx.type === 'feed' && ctx.ref) {
-        return `<span class="context-chip ctx-${esc(ctx.type)}" onclick="jumpToFeedEntry(${_feedEntryJsIdArg(ctx.ref)})" style="cursor:pointer">${cIcon} ${cTitle}</span>`;
+        return `<span class="context-chip ctx-${esc(ctx.type)}" onclick="jumpToFeedEntry(${_feedEntryJsIdArg(ctx.ref)})">${cIcon} ${cTitle}</span>`;
       }
       if (ctx.ref && (ctx.type === 'task' || ctx.type === 'reflection' || ctx.type === 'review')) {
-        return `<span class="context-chip ctx-${esc(ctx.type)}" onclick="jumpToOrigin('${esc(ctx.type)}','${esc(ctx.ref)}')" style="cursor:pointer">${cIcon} ${cTitle}</span>`;
+        return `<span class="context-chip ctx-${esc(ctx.type)}" onclick="jumpToOrigin('${esc(ctx.type)}','${esc(ctx.ref)}')">${cIcon} ${cTitle}</span>`;
       }
       if (ctx.type === 'file' || ctx.type === 'url' || ctx.type === 'resource') {
-        return `<span class="context-chip ctx-${esc(ctx.type)}" onclick="event.stopPropagation();_openContextPanel(${JSON.stringify(ctx).replace(/"/g, '&quot;')})" style="cursor:pointer">${cIcon} ${cTitle}</span>`;
+        return `<span class="context-chip ctx-${esc(ctx.type)}" onclick="event.stopPropagation();_openContextPanel(${JSON.stringify(ctx).replace(/"/g, '&quot;')})">${cIcon} ${cTitle}</span>`;
       }
       return `<span class="context-chip ctx-${esc(ctx.type)}">${cIcon} ${cTitle}</span>`;
     }).join('');
@@ -264,14 +289,15 @@ function createFeedEntry(item) {
     }
   }
 
+  const bodyHtml = item.body ? renderMarkdown(item.body) : '';
   let titleHtml = '';
-  if (item.title) {
+  if (item.title && !_feedTitleRepeatsBody(item, bodyHtml)) {
     const t = item.title;
     if (t.length > 80) {
       const uid = 'tt_' + item.id;
       titleHtml = `<div class="feed-title feed-title-long" id="${uid}">
         <span class="feed-title-text">${esc(t.substring(0, 80))}…</span>
-        <span class="feed-title-full" style="display:none">${esc(t)}</span>
+        <span class="feed-title-full" hidden>${esc(t)}</span>
         <button class="feed-title-toggle" onclick="event.stopPropagation();_toggleTitle('${uid}')">▼</button>
       </div>`;
     } else {
@@ -321,7 +347,6 @@ function createFeedEntry(item) {
     }
   }
 
-  const bodyHtml = item.body ? renderMarkdown(item.body) : '';
   const bodyWrapped = _wrapCollapsible(bodyHtml, item.body);
   const stepsHtml = (d.steps && d.steps.length) ? _renderFeedSteps(d.steps) : '';
 
@@ -336,7 +361,7 @@ function createFeedEntry(item) {
       let visionBtn = '';
       if (desc) {
         visionBtn = `<div class="screenshot-vision">
-          <span class="vision-resp-label" onclick="toggleAction('${uid}')" style="cursor:pointer">
+          <span class="vision-resp-label" onclick="toggleAction('${uid}')">
             ${esc(_feedStepCardValue('vision_label', '👁 Vision LLM'))} <span class="action-arrow" id="${uid}_arrow">${esc(_feedStepCardValue('action_arrow_icon', '▸'))}</span>
           </span>
           <div class="action-body" id="${uid}_body">
@@ -383,6 +408,7 @@ function createFeedEntry(item) {
       <div class="feed-meta">
         <span class="feed-type-badge ${item.type}">${label}</span>
         ${(() => {
+          if (driver === 'user') return '';
           if (driver === 'vision') return '<span class="feed-driver-badge vision" title="Запись создана vision-LLM (распознаёт изображение)">👁 vision</span>';
           if (driver === 'llm') return '<span class="feed-driver-badge llm" title="Запись создана текстовым LLM-вызовом">🧠 LLM</span>';
           return '<span class="feed-driver-badge system" title="Системное действие без участия LLM">⚙ система</span>';
@@ -404,6 +430,7 @@ function createFeedEntry(item) {
       ${_buildEntityDataSection(item)}
       ${detailsBtn}
     </div>`;
+  _feedAttachDensity(div, item, label);
   return div;
 }
 
@@ -490,7 +517,7 @@ function _buildLlmContext(item) {
 
   let promptSection = '';
   if (fullPrompt) {
-    promptSection = `<div class="llm-prompt-detail" id="${uid}_detail" style="display:none">
+    promptSection = `<div class="llm-prompt-detail" id="${uid}_detail" hidden>
       <div class="llm-prompt-header">${esc(llmCfg.full_prompt_header || '⚙️ Полный контекст LLM')} (${_formatLen(fullPrompt.length)})</div>
       <pre class="llm-prompt-text">${esc(fullPrompt)}</pre>
     </div>`;
@@ -503,8 +530,7 @@ function _buildLlmContext(item) {
 function toggleLlmPrompt(uid) {
   const detail = document.getElementById(uid + '_detail');
   if (!detail) return;
-  const visible = detail.style.display !== 'none';
-  detail.style.display = visible ? 'none' : 'block';
+  detail.hidden = !detail.hidden;
 }
 
 function toggleContextStats(uid) {
@@ -519,8 +545,8 @@ function _toggleTitle(uid) {
   const full = wrap.querySelector('.feed-title-full');
   const btn = wrap.querySelector('.feed-title-toggle');
   if (!short || !full) return;
-  const expanded = full.style.display !== 'none';
-  short.style.display = expanded ? '' : 'none';
-  full.style.display = expanded ? 'none' : '';
+  const expanded = !full.hidden;
+  short.hidden = !expanded;
+  full.hidden = expanded;
   if (btn) btn.textContent = expanded ? '▼' : '▲';
 }

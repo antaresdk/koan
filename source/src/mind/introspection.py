@@ -210,14 +210,14 @@ class KoanIntrospection:
             self._tools.entity_manager.create_type(test_type, "Test", "probe")
             self._tools.entity_manager.add_entry(test_type, "Test Entry", "data")
             entries = self._tools.entity_manager.list_entries(test_type)
-            self._tools.entity_manager.remove_type(test_type)
+            self._tools.entity_manager.remove_type(test_type, drop_entries=True)
             if entries.get("success") and entries.get("count", 0) == 1:
                 return {"status": "ok", "message": f"CRUD работает. Типов: {len(types)} (динамических: {len(dynamic)})"}
             return {"status": "warn", "message": "CRUD прошёл, но результат неожиданный"}
         except Exception as e:
             # Очистка на случай частичного создания
             try:
-                self._tools.entity_manager.remove_type("__test_probe__")
+                self._tools.entity_manager.remove_type("__test_probe__", drop_entries=True)
             except Exception:
                 pass
             return {"status": "fail", "message": f"Ошибка: {e}"}
@@ -739,7 +739,11 @@ class KoanIntrospection:
         entries = self._journal["entries"]
         if category:
             entries = [e for e in entries if e.get("category") == category]
-        items = entries[-last_n:]
+        ordered = sorted(
+            enumerate(entries),
+            key=lambda indexed: (indexed[1].get("time", ""), indexed[0]),
+        )
+        items = [entry for _, entry in ordered[-last_n:]] if last_n > 0 else []
         return {"success": True, "entries": items, "count": len(items), "total": len(self._journal["entries"])}
 
     def _add_journal_entry(self, category: str, text: str,

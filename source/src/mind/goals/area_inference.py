@@ -50,6 +50,52 @@ _STOPWORDS: frozenset[str] = frozenset({
 })
 
 
+# ─── Noise guard: tool names & status verbs are not life-area keywords ───
+# Episodes routinely carry tool-call traces ("append_file", "shell") and
+# status words ("succeeded", "failed") in topics/surfaces/summary. Without
+# this filter they leak into the token bag and spawn spurious hypotheses such
+# as `auto_append_file_succeeded`, which can never be a real life area.
+_STATUS_TOKENS = frozenset({
+    "succeeded", "success", "failed", "failure", "error", "errors",
+    "done", "ok", "okay", "finished", "started", "stopped", "cancelled",
+    "canceled", "skipped", "timeout", "timed", "out", "retry", "retries",
+})
+
+_TOOL_TOKENS = frozenset({
+    "append_file", "write_file", "read_file", "replace_in_file", "edit_file",
+    "multi_replace_in_file", "insert_at_line", "run_command", "run_script",
+    "run_python", "shell", "plugin", "plugins", "plugin_create", "grep", "find",
+    "list_dir", "tree", "mkdir", "move", "copy", "delete", "file_info",
+    "count_lines", "extract_functions", "diff", "build", "pip_install",
+    "process_list", "process_detail", "process_kill", "process_start",
+    "reflection_list", "task_done", "task_detail", "feed_push", "feed_read",
+    "feed_search", "web_search", "web_fetch", "web_browser", "api_call",
+    "intent_execute", "look", "device_click", "inventory_lookup",
+    "curiosity_propose", "koan_status", "episodes_for_subject",
+})
+
+# Tool-ish identifiers: snake_case verbs, or anything with a known tool suffix.
+_TOOL_TOKEN_RE = re.compile(
+    r"^(?:[a-z0-9]*_)?(?:file|dir|list|detail|status|command|script|python|"
+    r"search|fetch|install|edit|lines|push|read|start|kill|click)$"
+)
+_STATUS_SUFFIX_RE = re.compile(r"_(?:succeeded|failed|ok|done|error)$")
+
+
+def _is_noise_token(token: str) -> bool:
+    """True when a token is a tool name / status verb rather than a topic."""
+    t = _norm(token)
+    if not t:
+        return True
+    if t in _STATUS_TOKENS or t in _TOOL_TOKENS:
+        return True
+    if _STATUS_SUFFIX_RE.search(t):
+        return True
+    if "_" in t and _TOOL_TOKEN_RE.match(t):
+        return True
+    return False
+
+
 def _norm(value: Any) -> str:
     if not isinstance(value, str):
         return ""
@@ -60,7 +106,8 @@ def _tokenize(text: str) -> tuple[str, ...]:
     if not isinstance(text, str) or not text:
         return ()
     return tuple(t.lower() for t in _WORD_RE.findall(text)
-                 if t.lower() not in _STOPWORDS and len(t) > 2)
+                 if t.lower() not in _STOPWORDS and len(t) > 2
+                 and not _is_noise_token(t))
 
 
 # ─── Public dataclasses ──────────────────────────────────────────────────
@@ -91,11 +138,13 @@ def _episode_token_bag(ep: dict) -> tuple[set[str], set[str], list[str]]:
     for collection in (raw_topics, raw_surfaces):
         for value in collection:
             n = _norm(value)
-            if n:
+            if n and not _is_noise_token(n):
                 keyword_tokens.append(n)
             keyword_tokens.extend(_tokenize(value if isinstance(value, str) else ""))
     keyword_tokens.extend(_tokenize(summary))
 
+    # Participants may be tool identifiers; they still help clustering, but
+    # they must not surface as keywords for the inferred area.
     bag = set(participants)
     bag.update(keyword_tokens)
     bag.discard("")

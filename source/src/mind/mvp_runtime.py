@@ -1,7 +1,12 @@
+"""Единое MVP-ядро для резолва intent и диспатча capabilities.
+Модуль обрабатывает текстовые запросы через `MVPRuntime`, используя `CapabilityRegistry` и `RouteMemory`.
+Главные точки входа: `execute_text` для полного цикла и `execute_capability` для прямых вызовов.
+"""
 from __future__ import annotations
 
 import hashlib
 import re
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -15,8 +20,10 @@ from context_packet_answer import (
     build_person_status_packet,
     build_read_channel_packet,
     build_send_message_packet,
+    build_user_location_packet,
     render_context_packet_answer,
 )
+from user_location_view import build_user_location, graph_location
 from contracts.context_packet import ContextPacket, TargetRef
 from email_connection_flow import connect_readonly_email_channel, safe_email_connection_result
 from intent_orchestrator import resolve_mvp_intent
@@ -30,6 +37,14 @@ from product_scenarios import (
     is_scenario_b_request,
 )
 from route_memory import RouteMemory
+
+
+# I17: замок захвата отправки запроса пользователя. Им владеет рантайм, который
+# создаёт запросы: GUI («Принять», правка, отказ) берёт тот же замок
+# (``gui_server._MVP_SEND_CLAIM_LOCK``), поэтому повтор просьбы ассистенту не
+# переписывает запрос между чтением и записью захвата. Держится только на
+# чтение-проверку-запись, не на время отправки.
+SEND_CLAIM_LOCK = threading.Lock()
 
 
 class MVPRuntimeError(RuntimeError):
@@ -63,6 +78,7 @@ class MVPRuntime:
         operation_ledger: Any = None,
         feed_projection: Any = None,
         weak_llm: Any = None,
+        koan_root: str | Path | None = None,
     ) -> None:
         self.registry = registry or CapabilityRegistry()
         if route_memory is None:
@@ -70,6 +86,8 @@ class MVPRuntime:
             route_memory = RouteMemory(path)
         self.route_memory = route_memory
         self.entity_manager = entity_manager
+        # The koan folder whose graphs and live eyes answer user_location; None keeps the old graph.
+        self.koan_root = koan_root
         self.credential_store = credential_store
         self.mailbox_provider = mailbox_provider
         self.connection_tools = connection_tools
@@ -120,6 +138,8 @@ class MVPRuntime:
             packet = self._read_channel(target_ref, intent_summary=intent_summary)
         elif spec.capability_id == "send_message":
             packet = self._send_message_request(target_ref, intent_summary=intent_summary)
+        elif spec.capability_id == "user_location":
+            packet = self._user_location(target_ref, intent_summary=intent_summary)
         else:  # pragma: no cover - guarded by registry specs.
             raise CapabilityNotRegistered(spec.capability_id)
         self.route_memory.record(spec.capability_id, target_ref, route, "ok")
@@ -333,18 +353,26 @@ class MVPRuntime:
         em = self.entity_manager
         if em is None or not request_id:
             return
+        # Под замком захвата: запись целиком из прочитанного снимка иначе
+        # затёрла бы захват ``sending``, записанный между чтением и записью.
+        with SEND_CLAIM_LOCK:
+            data = self._read_user_request_data(request_id)
+            if data is None:
+                return
+            try:
+                em.update_entry("user_requests", int(request_id), data={**data, **dict(patch or {})})
+            except Exception:
+                return
+
+    def _read_user_request_data(self, request_id: Any) -> dict[str, Any] | None:
+        em = self.entity_manager
         try:
             result = em.get_entry("user_requests", int(request_id))
         except Exception:
-            return
+            return None
         entry = result.get("entry") if isinstance(result, Mapping) else None
         data = entry.get("data") if isinstance(entry, Mapping) else None
-        if not isinstance(data, Mapping):
-            return
-        try:
-            em.update_entry("user_requests", int(request_id), data={**dict(data), **dict(patch or {})})
-        except Exception:
-            return
+        return dict(data) if isinstance(data, Mapping) else None
 
     @staticmethod
     def _validate_target(spec: CapabilitySpec, target: TargetRef) -> None:
@@ -384,6 +412,39 @@ class MVPRuntime:
             conversation_blacklisted=bool(payload.get("conversation_blacklisted")),
             intent_summary=intent_summary,
         )
+
+    def _user_location(self, target: TargetRef, *, intent_summary: str) -> ContextPacket:
+        location = build_user_location(self.entity_manager, graph_location=graph_location(self.koan_root))
+        uncertainty: dict[str, Any] = {"level": "low", "reason": ""}
+        open_questions: tuple[str, ...] = ()
+        where = location.get("where") or {}
+        if location.get("source") == "graph":
+            # The eyes answered: an old or unrecognised answer is said as such, nothing is collected.
+            if where.get("stale") or where.get("outcome") != "known":
+                uncertainty = {"level": "medium",
+                               "reason": "where_stale" if where.get("stale") else "where_not_known"}
+        elif not location.get("devices"):
+            uncertainty = {
+                "level": "high",
+                "reason": "resource_graph_empty",
+            }
+            open_questions = ("resource_graph_empty",)
+        packet = build_user_location_packet(
+            target=target,
+            location=location,
+            intent_summary=intent_summary,
+        )
+        if uncertainty.get("reason"):
+            packet = ContextPacket(
+                schema_version=packet.schema_version,
+                capability_id=packet.capability_id,
+                target=packet.target,
+                intent_summary=packet.intent_summary,
+                data=dict(packet.data),
+                uncertainty=uncertainty,
+                open_questions=open_questions,
+            )
+        return packet
 
     def _check_email(self, target: TargetRef, *, intent_summary: str) -> ContextPacket:
         uncertainty: list[str] = []
@@ -717,23 +778,28 @@ class MVPRuntime:
         }
         if person_context:
             data_extra["person_context"] = person_context
-        request_id = self._create_user_request(
+        request_id, settled = self._upsert_user_request(
             source_id=f"mvp.send_message.approval.{source_hash}",
             title="Message send approval required",
             question=f"Confirm sending message to {channel_id or channel}: {text or '[message text missing]'}",
             context="send_message is a side-effect capability and must go through user approval.",
             data_extra=data_extra,
         )
-        self._project_channel_send_state(
-            request_id,
-            {
-                "source_type": "mvp_runtime",
-                "source_id": f"mvp.send_message.approval.{source_hash}",
-                "status": "pending",
-                **data_extra,
-            },
-            status="waiting_approval",
-        )
+        if settled is None:
+            self._project_channel_send_state(
+                request_id,
+                {
+                    "source_type": "mvp_runtime",
+                    "source_id": f"mvp.send_message.approval.{source_hash}",
+                    "status": "pending",
+                    **data_extra,
+                },
+                status="waiting_approval",
+            )
+        else:
+            # Тот же черновик уже в руках человека или отправки: ответ говорит
+            # его настоящий статус и текст, лента не перекрашивается в «ждёт».
+            status, text = _settled_send_status_and_text(settled, status=status, text=text)
         return build_send_message_packet(
             target=target,
             target_label=target_label,
@@ -754,9 +820,35 @@ class MVPRuntime:
         context: str,
         data_extra: Mapping[str, Any] | None = None,
     ) -> str | None:
+        request_id, _settled = self._upsert_user_request(
+            source_id=source_id,
+            title=title,
+            question=question,
+            context=context,
+            data_extra=data_extra,
+        )
+        return request_id
+
+    def _upsert_user_request(
+        self,
+        *,
+        source_id: str,
+        title: str,
+        question: str,
+        context: str,
+        data_extra: Mapping[str, Any] | None = None,
+    ) -> tuple[str | None, dict[str, Any] | None]:
+        """Создать запрос или освежить ждущий с тем же ``source_id``: (id, решённый).
+
+        Повтор той же просьбы (тот же ``source_id``) освежает только нетронутый
+        ждущий запрос. Запрос, который отправляется, отправлен, закрыт решением
+        или исправлен человеком (``_user_request_settled``), возвращается как
+        есть — вторым элементом идёт его свежая запись; иначе ``None``.
+        Проверка и запись — под ``SEND_CLAIM_LOCK``, тем же, что у захвата.
+        """
         em = self.entity_manager
         if em is None:
-            return None
+            return None, None
         try:
             existing = em.list_entries("user_requests", fields=["*"]).get("items", []) or []
         except Exception:
@@ -764,16 +856,17 @@ class MVPRuntime:
         for item in existing:
             data = item.get("data") if isinstance(item, Mapping) else None
             if isinstance(data, Mapping) and data.get("source_id") == source_id and data.get("status") == "pending":
-                if isinstance(data_extra, Mapping) and item.get("id"):
-                    try:
-                        em.update_entry(
-                            "user_requests",
-                            int(item.get("id") or 0),
-                            data={**dict(data), **dict(data_extra)},
-                        )
-                    except Exception:
-                        pass
-                return str(item.get("id") or "")
+                entry_id = item.get("id")
+                with SEND_CLAIM_LOCK:
+                    fresh = (self._read_user_request_data(entry_id) if entry_id else None) or dict(data)
+                    if _user_request_settled(fresh):
+                        return str(entry_id or ""), fresh
+                    if isinstance(data_extra, Mapping) and entry_id:
+                        try:
+                            em.update_entry("user_requests", int(entry_id or 0), data={**fresh, **dict(data_extra)})
+                        except Exception:
+                            pass
+                return str(entry_id or ""), None
         try:
             data: dict[str, Any] = {
                 "source_type": "mvp_runtime",
@@ -791,13 +884,13 @@ class MVPRuntime:
                 data=data,
             )
         except Exception:
-            return None
+            return None, None
         if isinstance(result, Mapping):
             entry = result.get("entry")
             if isinstance(entry, Mapping):
-                return str(entry.get("id") or "")
-            return str(result.get("id") or "")
-        return str(result) if result else None
+                return str(entry.get("id") or ""), None
+            return str(result.get("id") or ""), None
+        return (str(result) if result else None), None
 
     def _append_operation(
         self,
@@ -963,6 +1056,42 @@ __all__ = [
     "MVPRuntimeError",
     "TargetTypeMismatch",
 ]
+
+
+def _user_request_settled(data: Mapping[str, Any]) -> bool:
+    """Запрос, который повтор той же просьбы не переписывает.
+
+    Освежать можно только нетронутый ждущий запрос. Решённый — тот, что
+    отправляется (захват ``sending``), отправлен или подтверждён, закрыт
+    решением (отказ, «Игнорировать», «В задачу»), получил ответ человека или
+    исправлен человеком (ревизия после исходной): перезапись сняла бы захват
+    (второй «Принять» — второе сообщение) или откатила бы правку.
+    """
+    if str(data.get("status") or "pending").strip() != "pending":
+        return True
+    if str(data.get("approval_status") or "").strip() not in {"", "pending"}:
+        return True
+    if str(data.get("decision") or "").strip():
+        return True
+    revisions = [item for item in data.get("revisions") or [] if isinstance(item, Mapping)]
+    if len(revisions) > 1:
+        return True
+    action = data.get("approval_action") if isinstance(data.get("approval_action"), Mapping) else {}
+    for index in (data.get("active_revision_index"), action.get("revision_index")):
+        try:
+            if int(index or 0) > 0:
+                return True
+        except (TypeError, ValueError):
+            continue
+    return False
+
+
+def _settled_send_status_and_text(settled: Mapping[str, Any], *, status: str, text: str) -> tuple[str, str]:
+    approval_status = str(settled.get("approval_status") or "").strip()
+    if approval_status and approval_status != "pending":
+        status = approval_status
+    action = settled.get("approval_action") if isinstance(settled.get("approval_action"), Mapping) else {}
+    return status, str(action.get("text") or text)
 
 
 def _channel_parts(ref: str) -> tuple[str, str]:

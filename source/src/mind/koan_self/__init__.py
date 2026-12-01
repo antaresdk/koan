@@ -1,9 +1,9 @@
-"""Koan Self Layer (KSL) — собственные цели Koan.
+﻿"""Koan Self Layer (KSL) — собственные цели Koan.
 
 В Phase 0 включена ТОЛЬКО сервисная половина:
 
 - entity-тип ``self_goal`` (см. entity_registry);
-- сигнал ``self_health_signal`` (через signal_window);
+- сигнал ``self_health_signal`` (через предметные сервисы);
 - процессор `self_health_processor` (см. self_health.py);
 - метрика ``self_health_red_minutes_per_day``.
 
@@ -49,7 +49,7 @@ class SelfGoal:
 
 @dataclass(frozen=True, slots=True)
 class SelfHealthSample:
-    """Один замер собственного здоровья (пишется в signal_window)."""
+    """Один замер собственного здоровья (пишется в предметные сервисы)."""
     ts: float
     component: str                # "vector_store" | "agent_executor" | "prediction" | "cpu" | "ram"
     metric: str                   # "error_rate" | "latency_ms" | "drift" | "load_pct"

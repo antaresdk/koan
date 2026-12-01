@@ -1,12 +1,11 @@
+"""Ключ PII в CredentialStore и прежние адаптеры хеша и маскирования."""
 from __future__ import annotations
 
-import hashlib
-import hmac
-import re
 import secrets
 from pathlib import Path
 
 from credentials import CredentialStore
+from mind.privacy import LEGACY_PII, keyed
 
 
 DEVICE_HMAC_KEY_SERVICE = "koan.device_hmac_key"
@@ -23,26 +22,24 @@ def get_or_create_device_key(
             raise ValueError("data_root is required when credential_store is not provided")
         credential_store = CredentialStore(str(data_root))
 
-    current = credential_store.get(DEVICE_HMAC_KEY_SERVICE)
-    password = str((current or {}).get("password") or "").strip()
-    if (current or {}).get("success") and password:
+    # Системный секрет рантайма (класс `koan.*`, план ARCH-1093, T-1093):
+    # читается только приватным `resolve_ref`, пишется только приватным
+    # `put_system_secret`, инструментам не виден. Публичный `get()` значения не
+    # несёт (T-1092) и на это имя отказывает; публичные `save`/`update`/`delete`
+    # на него отказывают тоже — ключ не может смениться ничем, что доступно
+    # модели, иначе граф идентичностей молча раздвоился бы.
+    password = str(credential_store.resolve_ref(DEVICE_HMAC_KEY_SERVICE) or "").strip()
+    if password:
         return password
 
     device_key = secrets.token_hex(32)
-    credential_store.save(
-        DEVICE_HMAC_KEY_SERVICE,
-        username="device",
-        password=device_key,
-        notes="Stable HMAC key for PII hashing",
-    )
+    credential_store.put_system_secret(DEVICE_HMAC_KEY_SERVICE, device_key)
     return device_key
 
 
 def hmac_value(value: str, device_key: str) -> str:
     """Compute an HMAC-SHA256 hex digest for a raw PII value."""
-    raw = str(value)
-    key = str(device_key)
-    return hmac.new(key.encode("utf-8"), raw.encode("utf-8"), hashlib.sha256).hexdigest()
+    return keyed(LEGACY_PII, str(value), key=str(device_key)).digest
 
 
 def redact(value: str, value_type: str) -> str:

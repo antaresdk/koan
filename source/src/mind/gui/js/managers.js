@@ -1,3 +1,14 @@
+// Registry labels may still carry legacy decorative emoji. Only presentation
+// labels go through this helper; titles, messages and provider icons stay intact.
+function _mgrLabel(value, fallback = '') {
+  if (typeof value !== 'string') return value ?? fallback;
+  return value.replace(/^(?:\p{Extended_Pictographic}[\uFE0F\u200D]*\s*)+/u, '') || fallback;
+}
+
+function _mgrChipKind(value) {
+  return typeof value === 'string' && /^[a-z][a-z0-9_-]*$/i.test(value) ? value : '';
+}
+
 ﻿// ═══════════════════════════════════════════════════
 //  Stack Manager (unified view of all stacks)
 // ═══════════════════════════════════════════════════
@@ -23,10 +34,6 @@ function _mgrPriorityOrder(priority, fallback = 1) {
   return typeof order === 'number' ? order : fallback;
 }
 
-function _mgrStatusIcon(status, fallback = '') {
-  return _mgrStatusConfig(status).icon || fallback;
-}
-
 function _mgrStatusText(status, variant = 'label') {
   const cfg = _mgrStatusConfig(status);
   return (variant === 'code' ? cfg.code_label : cfg.label) || status || '';
@@ -44,11 +51,7 @@ function _mgrBalanceLabel(level, fallback = '') {
 }
 
 function _mgrActionLabel(key, fallback) {
-  return _mgrEntityUi().action_labels?.[key] || fallback;
-}
-
-function _mgrActionIcon(key, fallback) {
-  return _mgrEntityUi().action_icons?.[key] || fallback;
+  return _mgrLabel(_mgrEntityUi().action_labels?.[key], fallback);
 }
 
 function _mgrMessage(key, fallback) {
@@ -67,7 +70,7 @@ function _mgrUiPath(path) {
 
 function _mgrUiText(path, fallback) {
   const value = _mgrUiPath(path);
-  return value == null || value === '' ? fallback : value;
+  return _mgrLabel(value, fallback);
 }
 
 function _mgrUiFmt(path, fallback, vars = {}) {
@@ -90,10 +93,6 @@ function _mgrControlIcon(key, fallback) {
   return _mgrUiPath(`common.control_icons.${key}`) || fallback;
 }
 
-function _mgrDefaultIcon(key, fallback) {
-  return _mgrUiPath(`common.default_icons.${key}`) || fallback;
-}
-
 function _mgrDestructiveAction() {
   return _mgrUiPath('common.destructive_action') || {};
 }
@@ -102,8 +101,8 @@ function _mgrArmDeleteButton(btn, confirmTitle) {
   const cfg = _mgrDestructiveAction();
   if (typeof armConfirmButton !== 'function') return false;
   return armConfirmButton(btn, {
-    defaultLabel: cfg.default_label || '✕',
-    confirmLabel: cfg.confirm_label || '❌',
+    defaultLabel: _mgrActionLabel('delete_title', 'Удалить'),
+    confirmLabel: 'Подтвердить',
     timeoutMs: cfg.timeout_ms || 3000,
     defaultTitle: _mgrActionLabel('delete_title', 'Удалить'),
     confirmTitle,
@@ -111,11 +110,7 @@ function _mgrArmDeleteButton(btn, confirmTitle) {
 }
 
 function _mgrReviewTypeLabel(reviewType) {
-  return _mgrUiText(`review.type_labels.${reviewType}`, _mgrUiText('review.type_labels.default', '📋 Задача'));
-}
-
-function _mgrReviewTypeIcon(reviewType, fallback = '') {
-  return _mgrUiText(`review.type_icons.${reviewType}`, _mgrUiText('review.type_icons.default', fallback));
+  return _mgrUiText(`review.type_labels.${reviewType}`, _mgrUiText('review.type_labels.default', 'Задача'));
 }
 
 function _mgrEntityTemplateValue(fieldName, fieldDef, typeId) {
@@ -174,11 +169,11 @@ function _mgrUserReqStatus(status) {
 }
 
 function _mgrUserReqLabel(key, fallback) {
-  return _mgrUserReqConfig().labels?.[key] || fallback;
+  return _mgrLabel(_mgrUserReqConfig().labels?.[key], fallback);
 }
 
 function _mgrUserReqAction(key, fallback) {
-  return _mgrUserReqConfig().actions?.[key] || fallback;
+  return _mgrLabel(_mgrUserReqConfig().actions?.[key], fallback);
 }
 
 function _mgrUserReqDecisionLabel(key, fallback) {
@@ -187,18 +182,6 @@ function _mgrUserReqDecisionLabel(key, fallback) {
 
 function _mgrUserReqMessage(key, fallback) {
   return _mgrUserReqConfig().messages?.[key] || fallback;
-}
-
-function _mgrUserReqMeta(key, fallback) {
-  return _mgrUserReqConfig().meta?.[key] || fallback;
-}
-
-function _mgrUserReqTabBadgeIcon(fallback = '') {
-  return _mgrUserReqConfig().tab_badge_icon || fallback;
-}
-
-function _mgrEntityQualityIcon(quality, fallback = '') {
-  return _mgrUiPath(`entity.quality_icons.${quality}`) || fallback;
 }
 
 function _mgrStatusOptions(listKey, selectedValue, fallbackList, variant = 'label') {
@@ -257,7 +240,7 @@ const stackMgr = {
     const pPct = Math.round(P * 100);
     const lastChain = this.data.last_chain_sec || 0;
     const lastPause = this.data.last_pause_sec || 0;
-    const powerLabel = _mgrUiText('stack.power_label', '⚡ Мощность');
+    const powerLabel = _mgrUiText('stack.power_label', 'Мощность');
     const powerInfo = _mgrUiFmt('stack.power_info', 'Цепочка: {chain}с · Пауза: {pause}с · Формула: N×(1-P)/P', {
       chain: lastChain,
       pause: lastPause,
@@ -277,23 +260,23 @@ const stackMgr = {
 
     // Balancer summary bar
     html += `<div class="stack-balancer-bar">
-      <span class="stack-bal-item">${esc(_mgrUiText('stack.summary.cycles', '🔄 Циклы'))}: <b>${this.data.cycle_counter||0}</b></span>
-      <span class="stack-bal-item">${esc(_mgrUiText('stack.summary.dispatch', '📤 Диспатч'))}: <b>${this.data.dispatch_counter||0}</b></span>
-      <span class="stack-bal-item">${esc(_mgrUiText('stack.summary.consecutive_reflects', '💭 Подряд'))}: <b>${this.data.consecutive_reflects||0}</b></span>
+      <span class="stack-bal-item">${esc(_mgrUiText('stack.summary.cycles', 'Циклы'))}: <b>${this.data.cycle_counter||0}</b></span>
+      <span class="stack-bal-item">${esc(_mgrUiText('stack.summary.dispatch', 'Диспатч'))}: <b>${this.data.dispatch_counter||0}</b></span>
+      <span class="stack-bal-item">${esc(_mgrUiText('stack.summary.consecutive_reflects', 'Подряд'))}: <b>${this.data.consecutive_reflects||0}</b></span>
     </div>`;
 
     const strategy = this.data.current_strategy || {};
     const counters = this.data.research_counters || {};
     if (strategy.focus_mode || Object.keys(counters).length) {
-      html += `<div class="stack-balancer-bar" style="margin-top:8px">
-        ${strategy.focus_mode ? `<span class="stack-bal-item">${esc(_mgrUiText('stack.summary.focus', '🧠 Фокус'))}: <b>${esc(strategy.focus_mode)}</b></span>` : ''}
-        ${strategy.study_bias ? `<span class="stack-bal-item">${esc(_mgrUiText('stack.summary.bias', '🎯 Смещение'))}: <b>${esc(strategy.study_bias)}</b></span>` : ''}
-        <span class="stack-bal-item">${esc(_mgrUiText('stack.summary.topics', '🧩 Темы'))}: <b>${(strategy.reflection_topics||[]).length}</b></span>
-        <span class="stack-bal-item">${esc(_mgrUiText('stack.summary.profiles', '🧭 Профили'))}: <b>${counters.resource_profiles||0}</b></span>
-        <span class="stack-bal-item">${esc(_mgrUiText('stack.summary.observations', '📥 Наблюдения'))}: <b>${counters.resource_observations||0}</b></span>
+      html += `<div class="stack-balancer-bar stack-strategy-bar">
+        ${strategy.focus_mode ? `<span class="stack-bal-item">${esc(_mgrUiText('stack.summary.focus', 'Фокус'))}: <b>${esc(strategy.focus_mode)}</b></span>` : ''}
+        ${strategy.study_bias ? `<span class="stack-bal-item">${esc(_mgrUiText('stack.summary.bias', 'Смещение'))}: <b>${esc(strategy.study_bias)}</b></span>` : ''}
+        <span class="stack-bal-item">${esc(_mgrUiText('stack.summary.topics', 'Темы'))}: <b>${(strategy.reflection_topics||[]).length}</b></span>
+        <span class="stack-bal-item">${esc(_mgrUiText('stack.summary.profiles', 'Профили'))}: <b>${counters.resource_profiles||0}</b></span>
+        <span class="stack-bal-item">${esc(_mgrUiText('stack.summary.observations', 'Наблюдения'))}: <b>${counters.resource_observations||0}</b></span>
       </div>`;
       if (strategy.rationale) {
-        html += `<div class="mgr-empty" style="margin:8px 0 14px 0;text-align:left">${esc(strategy.rationale)}</div>`;
+        html += `<div class="mgr-empty stack-strategy-reason">${esc(strategy.rationale)}</div>`;
       }
     }
 
@@ -330,21 +313,21 @@ const stackMgr = {
       let fillBar = '';
       if (s.has_items && s.item_count > 0) {
         const pct = pending > 0 ? Math.min(100, Math.round((pending / s.item_count) * 100)) : 0;
-        fillBar = `<div class="stack-fill-bar"><div class="stack-fill-inner" style="width:${pct}%"></div></div>`;
+        fillBar = `<progress class="stack-fill-bar" value="${pct}" max="100" aria-label="${esc(`Доля ожидающих элементов: ${pending} из ${s.item_count}`)}"></progress>`;
       }
 
       html += `<div class="stack-card${enabledCls}" onclick="stackMgr.toggleExpand('${mode}')">
         <div class="stack-card-header">
           <span class="stack-expand-icon">${expandIcon}</span>
-          <span class="stack-icon">${s.icon||_mgrDefaultIcon('collection', '📦')}</span>
-          <span class="stack-title">${esc(s.title||mode)}</span>
+          <span class="stack-icon">${esc(s.icon || '')}</span>
+          <button type="button" class="stack-title mgr-title-button">${esc(s.title||mode)}</button>
           <span class="stack-pending">${pending > 0 ? pending : ''}</span>
           ${weight ? `<span class="stack-weight" title="${esc(_mgrUiText('stack.titles.weight', 'Вес'))}">${weight}</span>` : ''}
           ${interval ? `<span class="stack-interval" title="${esc(_mgrUiText('stack.titles.interval', 'Интервал (циклы)'))}" onclick="event.stopPropagation();stackMgr.editTiming('${mode}', ${s.interval}, ${minSec})">${interval}</span>` : ''}
           ${minSecLabel ? `<span class="stack-min-sec" title="${esc(_mgrUiText('stack.titles.min_pause', 'Мин. пауза между запусками'))}" onclick="event.stopPropagation();stackMgr.editTiming('${mode}', ${s.interval}, ${minSec})">⏱${minSecLabel}</span>` : ''}
           <span class="stack-type-badge ${s.type}">${s.type === 'periodic' ? 'T' : 'W'}</span>
           <span class="stack-actions">
-            <span class="koan-toggle${s.enabled ? ' on' : ''}" onclick="event.stopPropagation();stackMgr.toggleEnable('${mode}')" title="${esc(s.enabled ? _mgrUiText('stack.titles.disable', 'Выключить') : _mgrUiText('stack.titles.enable', 'Включить'))}"></span>
+            <button type="button" role="switch" aria-checked="${!!s.enabled}" class="koan-toggle${s.enabled ? ' on' : ''}" onclick="event.stopPropagation();stackMgr.toggleEnable('${mode}')" title="${esc(s.enabled ? _mgrUiText('stack.titles.disable', 'Выключить') : _mgrUiText('stack.titles.enable', 'Включить'))}"></button>
           </span>
         </div>
         ${fillBar}
@@ -357,12 +340,12 @@ const stackMgr = {
       if (isExpanded && s.has_items) {
         html += `<div class="stack-items-panel">
           <div class="stack-items-toolbar">
-            <button class="btn primary" onclick="event.stopPropagation();stackMgr.showCreateItem('${mode}')">+</button>
+            <button class="btn btn-primary" onclick="event.stopPropagation();stackMgr.showCreateItem('${mode}')">+</button>
             <select class="stack-item-filter" onchange="stackMgr.itemFilter=this.value;stackMgr.renderItems('${mode}')">
               <option value="">${esc(_mgrUiText('stack.meta.all_statuses', 'Все'))}</option>
               ${_mgrStatusOptions('stack_item_filter_statuses', this.itemFilter, ['pending', 'in_progress', 'done', 'failed', 'paused'], 'label')}
             </select>
-            <button class="btn danger" onclick="event.stopPropagation();stackMgr.clearDone('${mode}')">${esc(_mgrActionLabel('clear_done', 'Clear'))}</button>
+            <button class="btn btn-danger" onclick="event.stopPropagation();stackMgr.clearDone('${mode}')">${esc(_mgrActionLabel('clear_done', 'Clear'))}</button>
           </div>
           <div class="stack-items-list" id="stackItems_${mode}"></div>
         </div>`;
@@ -413,12 +396,12 @@ const stackMgr = {
     container.innerHTML = items.map(i => {
       return `<div class="mgr-row" ondblclick="stackMgr.showEditItem('${mode}', ${i.id})">
         <span class="mgr-id">#${i.id}</span>
-        <span class="mgr-title">${_mgrStatusIcon(i.status)} ${esc(i.title||i.description||'')}</span>
-        <span class="mgr-badge ${i.priority||''}">${esc(_mgrPriorityText(i.priority, 'code'))}</span>
-        <span class="mgr-badge ${i.status||''}">${esc(_mgrStatusText(i.status, 'code'))}</span>
+        <span class="mgr-title">${esc(i.title||i.description||'')}</span>
+        <span class="chip-status mgr-chip ${_mgrChipKind(i.priority||'')}">${esc(_mgrPriorityText(i.priority, 'code'))}</span>
+        <span class="chip-status mgr-chip ${_mgrChipKind(i.status||'')}">${esc(_mgrStatusText(i.status, 'code'))}</span>
         <span class="mgr-actions">
-          <button class="mgr-btn" onclick="event.stopPropagation();stackMgr.showEditItem('${mode}', ${i.id})" title="${esc(_mgrActionLabel('edit_title', 'Редактировать'))}">${esc(_mgrActionIcon('edit', '✏'))}</button>
-          <button class="mgr-btn" onclick="event.stopPropagation();stackMgr.delItem('${mode}', ${i.id}, this)" title="${esc(_mgrActionLabel('delete_title', 'Удалить'))}">${esc(_mgrActionIcon('delete', '✕'))}</button>
+          <button class="btn btn-ghost mgr-btn" onclick="event.stopPropagation();stackMgr.showEditItem('${mode}', ${i.id})" title="${esc(_mgrActionLabel('edit_title', 'Редактировать'))}">${esc(_mgrActionLabel('edit_title', 'Редактировать'))}</button>
+          <button class="btn btn-ghost mgr-btn" onclick="event.stopPropagation();stackMgr.delItem('${mode}', ${i.id}, this)" title="${esc(_mgrActionLabel('delete_title', 'Удалить'))}">${esc(_mgrActionLabel('delete_title', 'Удалить'))}</button>
         </span>
       </div>`;
     }).join('');
@@ -494,12 +477,12 @@ const stackMgr = {
       <label>${esc(_mgrUiText('stack.timing_modal.interval_label', 'Интервал (циклы)'))}</label>
       <input type="number" id="_intVal" value="${currentInterval}" min="0" max="1440" step="1">
       <div class="modal-hint">${esc(_mgrUiText('stack.timing_modal.interval_hint', '0 = взвешенный режим (без таймера), >0 = периодический'))}</div>
-      <label style="margin-top:12px">${esc(_mgrUiText('stack.timing_modal.min_pause_label', 'Мин. пауза (секунды)'))}</label>
+      <label class="mgr-label-spaced">${esc(_mgrUiText('stack.timing_modal.min_pause_label', 'Мин. пауза (секунды)'))}</label>
       <input type="number" id="_minSecVal" value="${currentMinSec}" min="0" max="86400" step="60">
       <div class="modal-hint">${esc(_mgrUiText('stack.timing_modal.min_pause_hint', 'Минимальное реальное время между запусками. 0 = без ограничения'))}</div>
       <div class="modal-actions">
-        <button class="btn" onclick="this.closest('.mgr-modal').remove()">${esc(_mgrCommonText('cancel', 'Отмена'))}</button>
-        <button class="btn primary" id="_intSave">${esc(_mgrCommonText('save', 'Сохранить'))}</button>
+        <button class="btn btn-default" onclick="this.closest('.mgr-modal').remove()">${esc(_mgrCommonText('cancel', 'Отмена'))}</button>
+        <button class="btn btn-primary" id="_intSave">${esc(_mgrCommonText('save', 'Сохранить'))}</button>
       </div>
     </div>`;
     document.body.appendChild(m);
@@ -569,25 +552,25 @@ const stackMgr = {
       //  • периодические (interval>0) — выбираются по таймеру, не по весу
       if (s.enabled === false) { skipped++; continue; }
       if ((s.interval || 0) > 0) { skipped++; continue; }
-      const icon = s.icon || _mgrDefaultIcon('collection', '📦');
+      const icon = s.icon || '';
       const title = s.title || mode;
       rows += `<div class="weight-row">
         <span>${icon} ${esc(title)}</span>
-        <input type="number" id="_w_${mode}" value="${(w*100).toFixed(1)}" min="0" max="80" step="1" style="width:70px">
+        <input type="number" id="_w_${mode}" value="${(w*100).toFixed(1)}" min="0" max="80" step="1" class="stack-weight-input">
         <span>%</span>
       </div>`;
     }
     const skippedNote = skipped > 0
-      ? `<div style="font-size:11px;color:var(--text-dim);margin-top:6px">${esc(_mgrUiText('stack.weights_modal.skipped', 'Скрыто (выключены или работают по интервалу): ' + skipped))}</div>`
+      ? `<div class="stack-weights-skipped">${esc(_mgrUiText('stack.weights_modal.skipped', 'Скрыто (выключены или работают по интервалу): ' + skipped))}</div>`
       : '';
     m.innerHTML = `<div class="modal-body">
       <h3>${esc(_mgrUiText('stack.weights_modal.title', 'Веса стеков'))}</h3>
-      <div style="font-size:12px;color:var(--text-dim);margin-bottom:10px">${esc(_mgrUiText('stack.weights_modal.hint', 'Сумма должна быть ~100%'))}</div>
+      <div class="stack-weights-hint">${esc(_mgrUiText('stack.weights_modal.hint', 'Сумма должна быть ~100%'))}</div>
       ${rows}
       ${skippedNote}
       <div class="modal-actions">
-        <button class="btn" onclick="this.closest('.mgr-modal').remove()">${esc(_mgrCommonText('cancel', 'Отмена'))}</button>
-        <button class="btn primary" id="_wsave">${esc(_mgrCommonText('save', 'Сохранить'))}</button>
+        <button class="btn btn-default" onclick="this.closest('.mgr-modal').remove()">${esc(_mgrCommonText('cancel', 'Отмена'))}</button>
+        <button class="btn btn-primary" id="_wsave">${esc(_mgrCommonText('save', 'Сохранить'))}</button>
       </div>
     </div>`;
     document.body.appendChild(m);
@@ -619,8 +602,8 @@ const stackMgr = {
       <label>${esc(_mgrCommonText('priority_label', 'Приоритет'))}</label><select id="_sip">${_mgrPriorityOptions(vals.priority)}</select>
       ${showStatus ? `<label>${esc(_mgrCommonText('status_label', 'Статус'))}</label><select id="_sis">${_mgrStatusOptions('stack_item_edit_statuses', vals.status, ['pending', 'in_progress', 'paused', 'done', 'failed'], 'code')}</select>` : ''}
       <div class="modal-actions">
-        <button class="btn" onclick="this.closest('.mgr-modal').remove()">${esc(_mgrCommonText('cancel', 'Отмена'))}</button>
-        <button class="btn primary" id="_sisave">${esc(_mgrCommonText('save', 'Сохранить'))}</button>
+        <button class="btn btn-default" onclick="this.closest('.mgr-modal').remove()">${esc(_mgrCommonText('cancel', 'Отмена'))}</button>
+        <button class="btn btn-primary" id="_sisave">${esc(_mgrCommonText('save', 'Сохранить'))}</button>
       </div>
     </div>`;
     document.body.appendChild(m);
@@ -684,18 +667,18 @@ const autonomyMgr = {
     };
     let html = '';
     for (const cat of Object.keys(groups)) {
-      html += `<div class="autonomy-group" style="margin-bottom:6px">
-        <div class="autonomy-group-title" style="font-size:11px;color:var(--text-faint);padding:4px 8px;text-transform:uppercase;letter-spacing:0.5px">${esc(catLabels[cat] || cat)}</div>`;
+      html += `<div class="autonomy-group">
+        <div class="autonomy-group-title">${esc(catLabels[cat] || cat)}</div>`;
       for (const f of groups[cat]) {
         const onCls = f.enabled ? ' on' : '';
-        const subtitle = f.description ? `<div class="autonomy-desc" style="font-size:11px;color:var(--text-faint);margin-top:2px">${esc(f.description)}</div>` : '';
-        html += `<div class="stack-card${f.enabled ? ' enabled' : ''}" style="padding:6px 8px">
-          <div class="stack-header" style="display:flex;align-items:center;gap:6px">
-            <div style="flex:1;min-width:0">
-              <div class="stack-name" style="font-size:13px">${esc(f.label || f.key)}</div>
+        const subtitle = f.description ? `<div class="autonomy-desc">${esc(f.description)}</div>` : '';
+        html += `<div class="stack-card autonomy-card${f.enabled ? ' enabled' : ''}">
+          <div class="stack-header autonomy-header">
+            <div class="autonomy-description">
+              <div class="stack-name autonomy-name">${esc(f.label || f.key)}</div>
               ${subtitle}
             </div>
-            <span class="koan-toggle${onCls}" onclick="autonomyMgr.toggle('${esc(f.key)}', ${!f.enabled})" title="${f.enabled ? 'Выключить' : 'Включить'}"></span>
+            <button type="button" role="switch" aria-checked="${!!f.enabled}" class="koan-toggle${onCls}" onclick="autonomyMgr.toggle('${esc(f.key)}', ${!f.enabled})" title="${f.enabled ? 'Выключить' : 'Включить'}"></button>
           </div>
         </div>`;
       }
@@ -754,12 +737,12 @@ const taskMgr = {
     list.innerHTML = tasks.map(t => {
       return `<div class="mgr-row" ondblclick="taskMgr.showEdit(${t.id})">
         <span class="mgr-id">#${t.id}</span>
-        <span class="mgr-title">${_mgrStatusIcon(t.status)} ${esc(t.title||'')}</span>
-        <span class="mgr-badge ${t.priority||''}">${esc(_mgrPriorityText(t.priority, 'code'))}</span>
-        <span class="mgr-badge ${t.status||''}">${esc(_mgrStatusText(t.status, 'code'))}</span>
+        <span class="mgr-title">${esc(t.title||'')}</span>
+        <span class="chip-status mgr-chip ${_mgrChipKind(t.priority||'')}">${esc(_mgrPriorityText(t.priority, 'code'))}</span>
+        <span class="chip-status mgr-chip ${_mgrChipKind(t.status||'')}">${esc(_mgrStatusText(t.status, 'code'))}</span>
         <span class="mgr-actions">
-          <button class="mgr-btn" onclick="event.stopPropagation();taskMgr.showEdit(${t.id})" title="${esc(_mgrActionLabel('edit_title', 'Редактировать'))}">${esc(_mgrActionIcon('edit', '✏'))}</button>
-          <button class="mgr-btn" onclick="event.stopPropagation();taskMgr.del(${t.id}, this)" title="${esc(_mgrActionLabel('delete_title', 'Удалить'))}">${esc(_mgrActionIcon('delete', '✕'))}</button>
+          <button class="btn btn-ghost mgr-btn" onclick="event.stopPropagation();taskMgr.showEdit(${t.id})" title="${esc(_mgrActionLabel('edit_title', 'Редактировать'))}">${esc(_mgrActionLabel('edit_title', 'Редактировать'))}</button>
+          <button class="btn btn-ghost mgr-btn" onclick="event.stopPropagation();taskMgr.del(${t.id}, this)" title="${esc(_mgrActionLabel('delete_title', 'Удалить'))}">${esc(_mgrActionLabel('delete_title', 'Удалить'))}</button>
         </span>
       </div>`;
     }).join('');
@@ -795,7 +778,7 @@ const taskMgr = {
     if (btn && !btn.dataset.confirmed) {
       btn.dataset.confirmed = '1';
       const orig = btn.textContent;
-      btn.textContent = _mgrUiFmt('task.clear_confirm', '❌ Удалить {count}?', {count: done.length});
+      btn.textContent = _mgrUiFmt('task.clear_confirm', 'Удалить {count}?', {count: done.length});
       setTimeout(() => { btn.textContent = orig; delete btn.dataset.confirmed; }, 3000);
       return;
     }
@@ -817,8 +800,8 @@ const taskMgr = {
       <label>${esc(_mgrCommonText('priority_label', 'Приоритет'))}</label><select id="_mp">${_mgrPriorityOptions(vals.priority)}</select>
       ${showStatus ? `<label>${esc(_mgrCommonText('status_label', 'Статус'))}</label><select id="_ms">${_mgrStatusOptions('task_edit_statuses', vals.status, ['pending', 'done', 'failed'], 'code')}</select>` : ''}
       <div class="modal-actions">
-        <button class="btn" onclick="this.closest('.mgr-modal').remove()">${esc(_mgrCommonText('cancel', 'Отмена'))}</button>
-        <button class="btn primary" id="_msave">${esc(_mgrCommonText('save', 'Сохранить'))}</button>
+        <button class="btn btn-default" onclick="this.closest('.mgr-modal').remove()">${esc(_mgrCommonText('cancel', 'Отмена'))}</button>
+        <button class="btn btn-primary" id="_msave">${esc(_mgrCommonText('save', 'Сохранить'))}</button>
       </div>
     </div>`;
     document.body.appendChild(m);
@@ -871,16 +854,16 @@ const reviewMgr = {
       const typeKey = d.review_type === 'reflection_review' ? 'reflection_review' : d.review_type === 'task_review' ? 'task_review' : 'default';
       const typeLabel = _mgrReviewTypeLabel(typeKey);
       const statusBadge = d.status || 'pending';
-      const resultBadge = d.result ? `<span class="mgr-badge ${d.result}">${d.result}</span>` : '';
-      const verdict = d.verdict ? `<div style="font-size:11px;color:var(--text-dim);margin-top:3px;white-space:pre-wrap">${esc(d.verdict.substring(0,200))}</div>` : '';
+      const resultBadge = d.result ? `<span class="chip-status mgr-chip ${_mgrChipKind(d.result)}">${esc(d.result)}</span>` : '';
+      const verdict = d.verdict ? `<div class="mgr-review-verdict">${esc(d.verdict.substring(0,200))}</div>` : '';
       const question = d.user_question
-        ? `<div style="font-size:11px;color:var(--yellow);margin-top:3px">${esc(_mgrUiText('review.question_prefix', '❓'))} ${esc(d.user_question.substring(0,120))}</div>`
+        ? `<div class="mgr-review-question">${esc(_mgrUiText('review.question_prefix', 'Вопрос:'))} ${esc(d.user_question.substring(0,120))}</div>`
         : '';
-      return `<div class="mgr-row" style="flex-wrap:wrap">
+      return `<div class="mgr-row mgr-review-row">
         <span class="mgr-id">#${item.id}</span>
-        <span class="mgr-badge ${d.review_type||''}">${typeLabel}</span>
+        <span class="chip-status mgr-chip ${_mgrChipKind(d.review_type||'')}">${esc(typeLabel)}</span>
         <span class="mgr-title">${esc((item.title||'').substring(0,60))}</span>
-        <span class="mgr-badge ${statusBadge}">${statusBadge}</span>
+        <span class="chip-status mgr-chip ${_mgrChipKind(statusBadge)}">${esc(statusBadge)}</span>
         ${resultBadge}
         ${verdict}
         ${question}
@@ -951,7 +934,6 @@ const userReqMgr = {
     const routeInfo = data.route || {};
     const sender = data.sender_account || {};
     const risk = data.risk || {};
-    const staleness = data.draft_staleness || {};
     const attachments = Array.isArray(data.attachments) ? data.attachments : (Array.isArray(action.attachments) ? action.attachments : []);
     const route = display.route_label || routeInfo.label || [action.channel, action.channel_id].filter(Boolean).join(':');
     const attachmentText = attachments.length
@@ -973,7 +955,6 @@ const userReqMgr = {
       riskText ? `risk: ${riskText}` : '',
       `status: ${data.approval_status || data.status || 'pending'}`,
       data.target_refreshed_at ? `target refreshed: ${data.target_refreshed_at}` : '',
-      staleness.reason ? `stale: ${staleness.reason}` : '',
       `idempotency: ${data.idempotency_key || action.idempotency_key || ''}`,
       attachmentText ? `attachments: ${attachmentText}` : 'attachments: none',
       `text: ${action.text || ''}`,
@@ -991,7 +972,7 @@ const userReqMgr = {
       const isPending = d.status === 'pending';
       const isExpanded = this.expandedId === item.id;
       const sourceCfg = _mgrUserReqSource(d.source_type);
-      const sourceIcon = sourceCfg.icon || '📋';
+      // The source is identified by its label, not a decorative glyph.
       const sourceLabel = sourceCfg.label || 'Задача';
       const statusCfg = _mgrUserReqStatus(d.status);
       const statusBadge = statusCfg.badge_class || (isPending ? 'pending' : 'answered');
@@ -999,7 +980,7 @@ const userReqMgr = {
       const cardClass = statusCfg.card_class || (isPending ? 'ureq-pending' : 'ureq-answered');
       const questionText = d.question || item.title || '';
       const created = item.created ? new Date(item.created).toLocaleString('ru') : '';
-      const createdIcon = _mgrUserReqMeta('created_icon', '📅');
+      const createdIcon = 'Создано:';
       const conflict = d.person_conflict || {};
       const isPersonConflict = d.type === 'person_conflict' && conflict && typeof conflict === 'object';
       const isMvpSendApproval = d.source_type === 'mvp_runtime'
@@ -1008,14 +989,15 @@ const userReqMgr = {
       const isInboundFollowup = d.draft_origin === 'inbound_followup'
         && d.inbound_followup
         && typeof d.inbound_followup === 'object';
+      const sendClaimHeld = isMvpSendApproval && this._sendClaimHeld(d);
 
       // Collapsed header
       let html = `<div class="ureq-card ${cardClass}${isExpanded ? ' ureq-expanded' : ''}" data-id="${item.id}">`;
-      html += `<div class="ureq-header" onclick="userReqMgr.toggle(${item.id})">`;
+      html += `<div class="ureq-header" role="button" tabindex="0" aria-expanded="${isExpanded}" onclick="userReqMgr.toggle(${item.id})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click()}">`;
       html += `<span class="ureq-id">#${item.id}</span>`;
-      html += `<span class="mgr-badge ${d.source_type||''}">${sourceIcon} ${sourceLabel}</span>`;
+      html += `<span class="chip-status mgr-chip ${_mgrChipKind(d.source_type||'')}">${esc(_mgrLabel(sourceLabel))}</span>`;
       html += `<span class="ureq-question">${esc(questionText)}</span>`;
-      html += `<span class="mgr-badge ${statusBadge}">${statusText}</span>`;
+      html += `<span class="chip-status mgr-chip ${_mgrChipKind(statusBadge)}">${esc(statusText)}</span>`;
       html += `<span class="ureq-chevron">${isExpanded ? _mgrControlIcon('expand_expanded', '▾') : _mgrControlIcon('expand_collapsed', '▸')}</span>`;
       html += `</div>`;
 
@@ -1024,15 +1006,15 @@ const userReqMgr = {
         html += `<div class="ureq-body">`;
         // Source info
         html += `<div class="ureq-meta">`;
-        html += `<span>${sourceIcon} ${sourceLabel} #${d.source_id || '?'}</span>`;
+        html += `<span>${esc(_mgrLabel(sourceLabel))} #${d.source_id || '?'}</span>`;
         if (created) html += `<span>${esc(createdIcon)} ${created}</span>`;
         html += `</div>`;
         // Full question
-        html += `<div class="ureq-section"><div class="ureq-label">${esc(_mgrUserReqLabel('question_from_koan', '❓ Вопрос от Koan:'))}</div>`;
+        html += `<div class="ureq-section"><div class="ureq-label">${esc(_mgrUserReqLabel('question_from_koan', 'Вопрос от Koan:'))}</div>`;
         html += `<div class="ureq-text">${esc(questionText)}</div></div>`;
         // Context
         if (d.context) {
-          html += `<div class="ureq-section"><div class="ureq-label">${esc(_mgrUserReqLabel('context', '📋 Контекст:'))}</div>`;
+          html += `<div class="ureq-section"><div class="ureq-label">${esc(_mgrUserReqLabel('context', 'Контекст:'))}</div>`;
           html += `<div class="ureq-text ureq-context">${esc(d.context)}</div></div>`;
         }
         if (isMvpSendApproval) {
@@ -1052,30 +1034,36 @@ const userReqMgr = {
         }
         // Response or input
         if (d.response) {
-          html += `<div class="ureq-section"><div class="ureq-label">${esc(_mgrUserReqLabel('response', '✅ Ваш ответ:'))}</div>`;
+          html += `<div class="ureq-section"><div class="ureq-label">${esc(_mgrUserReqLabel('response', 'Ваш ответ:'))}</div>`;
           html += `<div class="ureq-text ureq-response">${esc(d.response)}</div></div>`;
+        } else if (isPending && sendClaimHeld) {
+          // I17: пока сообщение отправляется, решать нечего — ни правки, ни отказа.
+          html += `<div class="ureq-section"><div class="ureq-text">${esc(_mgrUserReqMessage('send_in_flight', 'Сообщение отправляется, дождитесь результата.'))}</div>`;
+          html += `<div class="ureq-actions">`;
+          html += `<button class="btn btn-default ureq-btn" onclick="event.stopPropagation();userReqMgr.openMvpDraftChannel(${item.id})">${esc(_mgrUserReqDecisionLabel('open_channel', 'Открыть канал'))}</button>`;
+          html += `</div></div>`;
         } else if (isPending) {
-          html += `<div class="ureq-section"><div class="ureq-label">${esc(_mgrUserReqLabel('response_input', '✏️ Ваш ответ:'))}</div>`;
+          html += `<div class="ureq-section"><div class="ureq-label">${esc(_mgrUserReqLabel('response_input', 'Ваш ответ:'))}</div>`;
           html += `<textarea class="ureq-input" id="ureqInput${item.id}" placeholder="${esc(_mgrUserReqMessage('input_placeholder', 'Напишите ответ для Koan...'))}" rows="3"></textarea>`;
           html += `<div class="ureq-actions">`;
           if (isPersonConflict) {
-            html += `<button class="ureq-btn ureq-btn-send" onclick="event.stopPropagation();userReqMgr.answerDecision(${item.id},'same')">${esc(_mgrUserReqDecisionLabel('same', 'Это один человек'))}</button>`;
-            html += `<button class="ureq-btn ureq-btn-send" onclick="event.stopPropagation();userReqMgr.answerDecision(${item.id},'different')">${esc(_mgrUserReqDecisionLabel('different', 'Это разные'))}</button>`;
-            html += `<button class="ureq-btn ureq-btn-skip" onclick="event.stopPropagation();userReqMgr.answerDecision(${item.id},'unknown')">${esc(_mgrUserReqDecisionLabel('unknown', 'Пометь как неизвестно'))}</button>`;
+            html += `<button class="btn btn-primary ureq-btn ureq-btn-send" onclick="event.stopPropagation();userReqMgr.answerDecision(${item.id},'same')">${esc(_mgrUserReqDecisionLabel('same', 'Это один человек'))}</button>`;
+            html += `<button class="btn btn-primary ureq-btn ureq-btn-send" onclick="event.stopPropagation();userReqMgr.answerDecision(${item.id},'different')">${esc(_mgrUserReqDecisionLabel('different', 'Это разные'))}</button>`;
+            html += `<button class="btn btn-ghost ureq-btn ureq-btn-skip" onclick="event.stopPropagation();userReqMgr.answerDecision(${item.id},'unknown')">${esc(_mgrUserReqDecisionLabel('unknown', 'Пометь как неизвестно'))}</button>`;
           } else if (isMvpSendApproval) {
-            html += `<button class="ureq-btn ureq-btn-send" onclick="event.stopPropagation();userReqMgr.answerDecision(${item.id},'approve')">${esc(_mgrUserReqDecisionLabel('approve', isInboundFollowup ? 'Подтвердить ответ' : 'Подтвердить'))}</button>`;
-            html += `<button class="ureq-btn" onclick="event.stopPropagation();userReqMgr.editMvpDraft(${item.id})">${esc(_mgrUserReqDecisionLabel('edit_draft', 'Изменить'))}</button>`;
+            html += `<button class="btn btn-primary ureq-btn ureq-btn-send" onclick="event.stopPropagation();userReqMgr.answerDecision(${item.id},'approve')">${esc(_mgrUserReqDecisionLabel('approve', isInboundFollowup ? 'Подтвердить ответ' : 'Подтвердить'))}</button>`;
+            html += `<button class="btn btn-default ureq-btn" onclick="event.stopPropagation();userReqMgr.editMvpDraft(${item.id})">${esc(_mgrUserReqDecisionLabel('edit_draft', 'Изменить'))}</button>`;
             if (isInboundFollowup) {
-              html += `<button class="ureq-btn" onclick="event.stopPropagation();userReqMgr.convertInboundCandidateToTask(${item.id})">${esc(_mgrUserReqDecisionLabel('convert_to_task', 'В задачу'))}</button>`;
-              html += `<button class="ureq-btn ureq-btn-skip" onclick="event.stopPropagation();userReqMgr.ignoreInboundThread(${item.id})">${esc(_mgrUserReqDecisionLabel('ignore_thread', 'Игнорировать тред'))}</button>`;
+              html += `<button class="btn btn-default ureq-btn" onclick="event.stopPropagation();userReqMgr.convertInboundCandidateToTask(${item.id})">${esc(_mgrUserReqDecisionLabel('convert_to_task', 'В задачу'))}</button>`;
+              html += `<button class="btn btn-ghost ureq-btn ureq-btn-skip" onclick="event.stopPropagation();userReqMgr.ignoreInboundThread(${item.id})">${esc(_mgrUserReqDecisionLabel('ignore_thread', 'Игнорировать тред'))}</button>`;
             } else {
-              html += `<button class="ureq-btn" onclick="event.stopPropagation();userReqMgr.refreshMvpDraftTarget(${item.id})">${esc(_mgrUserReqDecisionLabel('refresh_target', 'Обновить цель'))}</button>`;
+              html += `<button class="btn btn-default ureq-btn" onclick="event.stopPropagation();userReqMgr.refreshMvpDraftTarget(${item.id})">${esc(_mgrUserReqDecisionLabel('refresh_target', 'Обновить цель'))}</button>`;
             }
-            html += `<button class="ureq-btn" onclick="event.stopPropagation();userReqMgr.openMvpDraftChannel(${item.id})">${esc(_mgrUserReqDecisionLabel('open_channel', 'Открыть канал'))}</button>`;
-            html += `<button class="ureq-btn ureq-btn-skip" onclick="event.stopPropagation();userReqMgr.answerDecision(${item.id},'reject')">${esc(_mgrUserReqDecisionLabel('reject', 'Отклонить'))}</button>`;
+            html += `<button class="btn btn-default ureq-btn" onclick="event.stopPropagation();userReqMgr.openMvpDraftChannel(${item.id})">${esc(_mgrUserReqDecisionLabel('open_channel', 'Открыть канал'))}</button>`;
+            html += `<button class="btn btn-ghost ureq-btn ureq-btn-skip" onclick="event.stopPropagation();userReqMgr.answerDecision(${item.id},'reject')">${esc(_mgrUserReqDecisionLabel('reject', 'Отклонить'))}</button>`;
           } else {
-            html += `<button class="ureq-btn ureq-btn-skip" onclick="event.stopPropagation();userReqMgr.answer(${item.id},'skip')">${esc(_mgrUserReqAction('skip', '⏭ Пропустить'))}</button>`;
-            html += `<button class="ureq-btn ureq-btn-send" onclick="event.stopPropagation();userReqMgr.answer(${item.id})">${esc(_mgrUserReqAction('send', '📨 Отправить'))}</button>`;
+            html += `<button class="btn btn-ghost ureq-btn ureq-btn-skip" onclick="event.stopPropagation();userReqMgr.answer(${item.id},'skip')">${esc(_mgrUserReqAction('skip', '⏭ Пропустить'))}</button>`;
+            html += `<button class="btn btn-primary ureq-btn ureq-btn-send" onclick="event.stopPropagation();userReqMgr.answer(${item.id})">${esc(_mgrUserReqAction('send', 'Отправить'))}</button>`;
           }
           html += `</div></div>`;
         }
@@ -1093,6 +1081,16 @@ const userReqMgr = {
   toggle(id) {
     this.expandedId = this.expandedId === id ? null : id;
     this.render();
+  },
+  // Захват отправки держится (сервер отказывает правке, отказу и второму
+  // «Принять»). Захват старше срока — сбой посреди отправки: решения видны,
+  // «Подтвердить» сверит канал. Срок — _MVP_SEND_CLAIM_TTL_SECONDS сервера.
+  _SEND_CLAIM_TTL_SECONDS: 10 * 60,
+  _sendClaimHeld(data) {
+    if (String(data?.approval_status || '').trim() !== 'sending') return false;
+    const started = Number(data?.sending_started_at || 0);
+    if (!Number.isFinite(started) || started <= 0) return true;
+    return Date.now() / 1000 - started < this._SEND_CLAIM_TTL_SECONDS;
   },
   _itemById(id) {
     return this.items.find((item) => Number(item.id || 0) === Number(id || 0));
@@ -1227,7 +1225,7 @@ const userReqMgr = {
     const personButtons = personIds.map((id) => {
       const personId = Number(id || 0);
       if (!personId) return '';
-      return `<button class="btn" type="button" onclick="event.stopPropagation();entityMgr.openEntity('person_profile', ${personId})">person#${personId}</button>`;
+      return `<button class="btn btn-default" type="button" onclick="event.stopPropagation();entityMgr.openEntity('person_profile', ${personId})">person#${personId}</button>`;
     }).filter(Boolean).join('');
     const identifierLines = [];
     if (conflict.value_redacted) {
@@ -1240,22 +1238,22 @@ const userReqMgr = {
     }
     const episodeButtons = (conflict.episode_refs || []).map((ref) => {
       const match = String(ref).match(/^episode#(\d+)$/);
-      if (!match) return `<span class="mgr-badge normal">${esc(ref)}</span>`;
-      return `<button class="btn" type="button" onclick="event.stopPropagation();entityMgr.openEntity('episode', ${Number(match[1])})">${esc(ref)}</button>`;
+      if (!match) return `<span class="chip-status mgr-chip normal">${esc(ref)}</span>`;
+      return `<button class="btn btn-default" type="button" onclick="event.stopPropagation();entityMgr.openEntity('episode', ${Number(match[1])})">${esc(ref)}</button>`;
     }).join('');
     const fallbackPersonId = Number(conflict.person_id || data.source_id || 0);
     const fallbackPerson = fallbackPersonId ? `person#${fallbackPersonId}` : _mgrUserReqMessage('no_conflict_candidate', 'Нет person refs');
     return `
       <div class="ureq-section">
-        <div class="ureq-label">${esc(_mgrUserReqLabel('candidates', '👥 Кандидаты:'))}</div>
+        <div class="ureq-label">${esc(_mgrUserReqLabel('candidates', 'Кандидаты:'))}</div>
         <div class="ureq-actions">${personButtons || `<span class="ureq-text">${esc(fallbackPerson)}</span>`}</div>
       </div>
       <div class="ureq-section">
-        <div class="ureq-label">${esc(_mgrUserReqLabel('conflicting_identifiers', '🪪 Конфликтующие identifiers:'))}</div>
+        <div class="ureq-label">${esc(_mgrUserReqLabel('conflicting_identifiers', 'Конфликтующие identifiers:'))}</div>
         ${identifierLines.length ? identifierLines.join('') : `<div class="ureq-text">${esc(_mgrUserReqMessage('no_conflicting_identifiers', 'Нет identifiers'))}</div>`}
       </div>
       <div class="ureq-section">
-        <div class="ureq-label">${esc(_mgrUserReqLabel('conflicting_episodes', '🎞 Episodes:'))}</div>
+        <div class="ureq-label">${esc(_mgrUserReqLabel('conflicting_episodes', 'Episodes:'))}</div>
         <div class="ureq-actions">${episodeButtons || `<span class="ureq-text">${esc(_mgrUserReqMessage('no_conflicting_episodes', 'Нет episode refs'))}</span>`}</div>
       </div>
     `;
@@ -1264,19 +1262,19 @@ const userReqMgr = {
     const badge = document.getElementById('userReqPendingBadge');
     const btn = document.querySelector('.sidebar-tabs button[data-tab="userrequests"]') || document.getElementById('tabBtnUserReq');
     if (this.pendingCount > 0) {
-      badge.style.display = 'inline';
+      badge.hidden = false;
       badge.textContent = this.pendingCount;
       if (typeof setSidebarTabBadge === 'function') {
         setSidebarTabBadge('userrequests', this.pendingCount);
       } else if (btn) {
-        btn.textContent = `❓${this.pendingCount}`;
+        btn.textContent = `Запросы: ${this.pendingCount}`;
       }
     } else {
-      badge.style.display = 'none';
+      badge.hidden = true;
       if (typeof setSidebarTabBadge === 'function') {
         setSidebarTabBadge('userrequests', 0);
       } else if (btn) {
-        btn.textContent = _mgrUserReqTabBadgeIcon('❓');
+        btn.textContent = 'Запросы';
       }
     }
   }
@@ -1306,7 +1304,7 @@ const kernelMgr = {
     const badge = document.getElementById('kernelStatusBadge');
     if (!badge) return;
     badge.textContent = label;
-    badge.className = ['mgr-badge', kind].filter(Boolean).join(' ');
+    badge.className = ['chip-status mgr-chip', _mgrChipKind(kind)].filter(Boolean).join(' ');
   },
   onCapabilityChange(resetIntent = true) {
     const cap = document.getElementById('kernelCapability')?.value || 'read_channel';
@@ -1643,7 +1641,7 @@ const kernelMgr = {
       return data.status === 'pending' || data.approval_status === 'pending';
     }).length;
     if (badge) {
-      badge.style.display = pendingCount ? 'inline' : 'none';
+      badge.hidden = !pendingCount;
       badge.textContent = String(pendingCount);
     }
     if (!list) return;
@@ -1664,7 +1662,7 @@ const kernelMgr = {
           <div class="kernel-approval-question">${esc(String(question))}</div>
           <div class="kernel-approval-meta">${esc(String(sourceId))}${approvalStatus ? ` · ${esc(String(approvalStatus))}` : ''}${delivery ? ` · ${esc(delivery)}` : ''}${created ? ` · ${esc(created)}` : ''}</div>
         </div>
-        <button class="btn" type="button" onclick="kernelMgr.openApproval(${Number(item.id || 0)})">Open</button>
+        <button class="btn btn-default" type="button" onclick="kernelMgr.openApproval(${Number(item.id || 0)})">Open</button>
       </div>`;
     }).join('');
   },
@@ -1696,6 +1694,9 @@ const entityMgr = {
   filterValue: '',
   searchQuery: '',
   _searchTimeout: null,
+  _detailRequest: 0,
+  _personReturnWorkspace: 'chat',
+  _personReturnFocus: null,
 
   async loadTypes() {
     const list = document.getElementById('entityMgrList');
@@ -1712,7 +1713,7 @@ const entityMgr = {
         this.types.map(t => {
           const cnt = t.entries_count != null ? ` (${t.entries_count})` : '';
           const bi = t.builtin ? _mgrUiText('entity.builtin_badge', ' [builtin]') : '';
-          return `<option value="${t.type}">${t.icon||_mgrDefaultIcon('collection', '📦')} ${esc(t.title||t.type)}${cnt}${bi}</option>`;
+          return `<option value="${t.type}">${esc(t.icon || '')} ${esc(t.title||t.type)}${cnt}${bi}</option>`;
         }).join('');
       if (cur) { sel.value = cur; this.selectType(cur); }
     } catch(e) { console.error('entityMgr.loadTypes', e); }
@@ -1725,8 +1726,8 @@ const entityMgr = {
     this.filterValue = '';
     const sub = document.getElementById('entitySubToolbar');
     const list = document.getElementById('entityMgrList');
-    if (!typeId) { sub.style.display = 'none'; list.innerHTML = ''; return; }
-    sub.style.display = 'flex';
+    if (!typeId) { sub.hidden = true; list.innerHTML = ''; return; }
+    sub.hidden = false;
     // Update search input
     const si = document.getElementById('entitySearchInput');
     if (si) si.value = '';
@@ -1768,23 +1769,27 @@ const entityMgr = {
     list.innerHTML = this.entries.map(e => {
       let extra = '';
       // Category/status badges from metadata
-      if (e.category) extra += `<span class="mgr-badge entity-cat">${esc(e.category)}</span>`;
-      if (e.quality === 'important') extra += `<span class="mgr-badge important">${esc(_mgrEntityQualityIcon('important', '⭐'))}</span>`;
-      if (e.status) extra += `<span class="mgr-badge ${e.status}">${esc(_mgrStatusText(e.status, 'code'))}</span>`;
+      if (e.category) extra += `<span class="chip-status mgr-chip entity-cat">${esc(e.category)}</span>`;
+      if (e.quality === 'important') extra += `<span class="chip-status mgr-chip important">Важно</span>`;
+      if (e.status) extra += `<span class="chip-status mgr-chip ${_mgrChipKind(e.status)}">${esc(_mgrStatusText(e.status, 'code'))}</span>`;
       if (e.review_type) {
-        const typeIcon = _mgrReviewTypeIcon(e.review_type, '');
-        if (typeIcon) extra += `<span class="mgr-badge ${e.review_type}">${esc(typeIcon)}</span>`;
+        const typeIcon = _mgrReviewTypeLabel(e.review_type);
+        if (typeIcon) extra += `<span class="chip-status mgr-chip ${_mgrChipKind(e.review_type)}">${esc(typeIcon)}</span>`;
       }
-      if (e.result) extra += `<span class="mgr-badge ${e.result}">${e.result}</span>`;
-      if (e.priority && e.priority !== 'normal') extra += `<span class="mgr-badge ${e.priority}">${esc(_mgrPriorityText(e.priority, 'code'))}</span>`;
+      if (e.result) extra += `<span class="chip-status mgr-chip ${_mgrChipKind(e.result)}">${esc(e.result)}</span>`;
+      if (e.priority && e.priority !== 'normal') extra += `<span class="chip-status mgr-chip ${_mgrChipKind(e.priority)}">${esc(_mgrPriorityText(e.priority, 'code'))}</span>`;
+      // ARCH-3437 С11: Koan asked to delete an entry with files; only the human deletes it.
+      const request = e.delete_request && typeof e.delete_request === 'object' ? e.delete_request : null;
+      if (request) extra += `<span class="chip-status mgr-chip pending entity-delete-request" title="${esc(_mgrUiFmt('entity.delete_request.chip_title', '', {reason: request.reason || '—'}))}">${esc(_mgrUiText('entity.delete_request.chip', 'Koan просит удалить'))}</span>`;
+      const keep = request ? `<button class="btn btn-ghost mgr-btn entity-keep" onclick="event.stopPropagation();entityMgr.keep(${e.id}, this)">${esc(_mgrUiText('entity.delete_request.keep', 'Оставить'))}</button>` : '';
       // Date info
       const date = e.created_at ? `<span class="mgr-date">${e.created_at.substring(5, 16)}</span>` : '';
-      return `<div class="mgr-row entity-row" onclick="entityMgr.showDetail(${e.id})" style="cursor:pointer">
+      return `<div class="mgr-row entity-row" onclick="entityMgr.showDetail(${e.id})">
         <span class="mgr-id">#${e.id}</span>
-        <span class="mgr-title">${esc(e.title||_mgrUiText('entity.untitled', '(без названия)'))}</span>
+        <button type="button" class="mgr-title mgr-title-button">${esc(e.title||_mgrUiText('entity.untitled', '(без названия)'))}</button>
         <span class="mgr-meta">${extra}${date}</span>
         <span class="mgr-actions">
-          <button class="mgr-btn" onclick="event.stopPropagation();entityMgr.del(${e.id}, this)" title="${esc(_mgrActionLabel('delete_title', 'Удалить'))}">${esc(_mgrActionIcon('delete', '✕'))}</button>
+          ${keep}<button class="btn btn-ghost mgr-btn" onclick="event.stopPropagation();entityMgr.del(${e.id}, this)" title="${esc(_mgrActionLabel('delete_title', 'Удалить'))}">${esc(_mgrActionLabel('delete_title', 'Удалить'))}</button>
         </span>
       </div>`;
     }).join('');
@@ -1811,11 +1816,11 @@ const entityMgr = {
       ? _mgrUiFmt('entity.pagination_filtered_suffix', ' (фильтр из {total})', {total: this.total})
       : '';
     pag.innerHTML = `
-      <button class="pag-btn" onclick="entityMgr.goPage(1)" ${this.page<=1?'disabled':''}>${_mgrControlIcon('pagination_first', '⇤')}</button>
-      <button class="pag-btn" onclick="entityMgr.goPage(${this.page-1})" ${this.page<=1?'disabled':''}>${_mgrControlIcon('pagination_prev', '◂')}</button>
+      <button class="btn btn-ghost pag-btn" onclick="entityMgr.goPage(1)" ${this.page<=1?'disabled':''}>${_mgrControlIcon('pagination_first', '⇤')}</button>
+      <button class="btn btn-ghost pag-btn" onclick="entityMgr.goPage(${this.page-1})" ${this.page<=1?'disabled':''}>${_mgrControlIcon('pagination_prev', '◂')}</button>
       <span class="pag-info">${esc(_mgrUiFmt('entity.pagination', '{from}–{to} из {filtered}{suffix}', {from: showingFrom, to: showingTo, filtered: this.filtered, suffix}))}</span>
-      <button class="pag-btn" onclick="entityMgr.goPage(${this.page+1})" ${this.page>=totalPages?'disabled':''}>${_mgrControlIcon('pagination_next', '▸')}</button>
-      <button class="pag-btn" onclick="entityMgr.goPage(${totalPages})" ${this.page>=totalPages?'disabled':''}>${_mgrControlIcon('pagination_last', '⇥')}</button>
+      <button class="btn btn-ghost pag-btn" onclick="entityMgr.goPage(${this.page+1})" ${this.page>=totalPages?'disabled':''}>${_mgrControlIcon('pagination_next', '▸')}</button>
+      <button class="btn btn-ghost pag-btn" onclick="entityMgr.goPage(${totalPages})" ${this.page>=totalPages?'disabled':''}>${_mgrControlIcon('pagination_last', '⇥')}</button>
     `;
   },
   goPage(p) {
@@ -1860,31 +1865,65 @@ const entityMgr = {
   },
   async showDetail(id) {
     if (!this.currentType) return;
-    try {
-      const r = await fetch(`/api/entities/${encodeURIComponent(this.currentType)}/${id}`);
-      const d = await r.json();
-      const entry = d.entry;
-      if (!entry) return showToast(_mgrUiText('entity.not_found', 'Не найдено'), 'error');
-      this._openDetailPanel(entry);
-    } catch(e) { showToast(_mgrUiError(e.message), 'error'); }
+    return this.openEntity(this.currentType, id);
   },
-  _openDetailPanel(entry) {
+  _closeDetailPanel(panel) {
+    if (!panel?.isConnected) return;
+    const current = panel.dataset.detailRequest === String(this._detailRequest);
+    if (current) ++this._detailRequest;
+    panel.remove();
+    if (current && panel.dataset.entityType === 'person_profile') window.personMgr?.select?.(null);
+    if (current && panel.dataset.entityType === 'person_profile' && typeof workspaceMgr !== 'undefined' && workspaceMgr.active() === 'person') {
+      workspaceMgr.open(this._personReturnWorkspace);
+      if (this._personReturnFocus?.isConnected && this._personReturnFocus.getClientRects().length) {
+        this._personReturnFocus.focus({preventScroll: true});
+      }
+    }
+  },
+  _showPersonPanel(panel) {
+    if (workspaceMgr.active() !== 'person') {
+      this._personReturnWorkspace = workspaceMgr.active();
+      this._personReturnFocus = document.activeElement;
+    }
+    workspaceMgr.open('person');
+    panel.querySelector('[data-workspace-heading]')?.focus({preventScroll: true});
+    if (window.innerWidth <= 768) {
+      document.getElementById('sidebar')?.classList.add('collapsed');
+      if (typeof applyMobileSidebarState === 'function') applyMobileSidebarState();
+    }
+  },
+  _openDetailPanel(entry, type = this.currentType) {
     // Remove existing panel
     const old = document.getElementById('entityDetailPanel');
-    if (old) old.remove();
+    if (old) {
+      old.remove();
+      if (old.dataset.entityType === 'person_profile' && type !== 'person_profile' && workspaceMgr.active() === 'person') {
+        workspaceMgr.open(this._personReturnWorkspace);
+      }
+    }
 
     const panel = document.createElement('div');
     panel.id = 'entityDetailPanel';
     panel.className = 'entity-detail-panel';
+    panel.dataset.entityType = type;
+    window.personMgr?.select?.(type === 'person_profile' ? entry.id : null);
+    panel.dataset.entityId = String(entry.id);
+    panel.dataset.detailRequest = String(this._detailRequest);
 
     const dataStr = entry.data ? JSON.stringify(entry.data, null, 2) : '{}';
-    const typeDef = this.types.find(t => t.type === this.currentType);
-    const typeTitle = typeDef ? `${typeDef.icon||_mgrDefaultIcon('collection', '📦')} ${typeDef.title}` : this.currentType;
-    const hasPersonHistory = this.currentType === 'person_profile';
+    const typeDef = this.types.find(t => t.type === type);
+    const typeTitle = typeDef ? `${typeDef.icon || ''} ${typeDef.title}` : type;
+    const hasPersonHistory = type === 'person_profile';
+    const personName = _personText(entry.title) || _mgrUiText('entity.detail.person_page_title', 'Человек');
+    const personInitial = Array.from(personName.trim())[0] || '';
+    const personHero = hasPersonHistory ? `<div class="person-page-heading">
+      <span class="person-page-avatar" aria-hidden="true">${esc(/^[\p{L}\p{N}]$/u.test(personInitial) ? personInitial.toLocaleUpperCase() : '·')}</span>
+      <h2>${esc(personName)}</h2>
+    </div>` : '';
     const personCardSection = hasPersonHistory ? `
-          <div class="detail-section">
-            <label>${esc(_mgrUiText('entity.detail.person_card_label', 'Person card'))}</label>
-            <div id="_dp_person_card">${esc(_mgrCommonText('loading', 'Загрузка...'))}</div>
+          <div class="detail-section person-card-section">
+            <label>${esc(_personUiText('card_label', 'Карточка человека'))}</label>
+            <div id="_dp_person_card" tabindex="-1" aria-live="polite" aria-busy="true">${esc(_mgrCommonText('loading', 'Загрузка...'))}</div>
           </div>
         ` : '';
 
@@ -1904,29 +1943,32 @@ const entityMgr = {
       }
     }
     const detailTabs = hasPersonHistory ? `
-        <div class="detail-tabs">
-          <button class="detail-tab active" data-detail-tab-btn="overview">${esc(_mgrUiText('entity.detail.overview_tab', 'Обзор'))}</button>
-          <button class="detail-tab" data-detail-tab-btn="history">${esc(_mgrUiText('entity.detail.state_history_label', 'История status'))}</button>
+        <div class="detail-tabs segmented" role="group" aria-label="${esc(_personUiText('history.tabs', 'Сведения о записи'))}">
+          <button class="detail-tab segmented-item active" aria-pressed="true" data-detail-tab-btn="overview">${esc(_personUiText('history.overview', 'Обзор'))}</button>
+          <button class="detail-tab segmented-item" aria-pressed="false" data-detail-tab-btn="history">${esc(_personUiText('history.label', 'История состояния'))}</button>
         </div>
       ` : '';
     const personHistorySection = hasPersonHistory ? `
         <div class="detail-tab-panel detail-tab-hidden" data-detail-tab-panel="history">
           <div class="detail-section detail-history-section">
-            <label>${esc(_mgrUiText('entity.detail.state_history_label', 'История status'))}</label>
-            <div class="detail-history-list" id="_dp_history_list">${esc(_mgrUiText('entity.detail.state_history_loading', 'Загрузка…'))}</div>
+            <label>${esc(_personUiText('history.label', 'История состояния'))}</label>
+            <div class="detail-history-list" id="_dp_history_list" tabindex="-1" aria-live="polite" aria-busy="true">${esc(_personUiText('history.loading', 'Загрузка…'))}</div>
           </div>
         </div>
       ` : '';
 
     panel.innerHTML = `
       <div class="detail-header">
-        <span class="detail-type">${typeTitle}</span>
-        <span class="detail-id">#${entry.id}</span>
-        <button class="detail-close" onclick="document.getElementById('entityDetailPanel').remove()">${esc(_mgrCommonText('close_icon', '✕'))}</button>
+        <span class="detail-type" ${hasPersonHistory ? 'role="heading" aria-level="1" tabindex="-1" data-workspace-heading' : ''}>${esc(hasPersonHistory ? _mgrUiText('entity.detail.person_page_title', 'Человек') : typeTitle)}</span>
+        <span class="detail-id">#${esc(String(entry.id))}</span>
+        <button type="button" class="detail-close" data-detail-close aria-label="${esc(_mgrCommonText('close', 'Закрыть'))}">${esc(_mgrCommonText('close_icon', '×'))}</button>
       </div>
       <div class="detail-body">
+        ${personHero}
         ${detailTabs}
         <div class="detail-tab-panel" data-detail-tab-panel="overview">
+          ${personCardSection}
+          ${hasPersonHistory ? '<div class="person-record-editor">' : ''}
           <div class="detail-section">
             <label>${esc(_mgrCommonText('title_label', 'Название'))}</label>
             <input id="_dp_title" value="${esc(entry.title||'')}">
@@ -1935,7 +1977,6 @@ const entityMgr = {
             <label>${esc(_mgrCommonText('description_label', 'Описание'))}</label>
             <textarea id="_dp_desc" rows="4">${esc(entry.description||'')}</textarea>
           </div>
-          ${personCardSection}
           ${dataFields ? `<div class="detail-section"><label>${esc(_mgrUiText('entity.detail.data_label', 'Данные'))}</label>${dataFields}</div>` : ''}
           <div class="detail-section detail-json-section">
             <label onclick="this.nextElementSibling.classList.toggle('collapsed')">${esc(_mgrUiText('entity.detail.json_label', 'JSON ▾'))}</label>
@@ -1944,18 +1985,25 @@ const entityMgr = {
           <div class="detail-dates">
             ${esc(_mgrUiFmt('entity.detail.created_updated', 'создано: {created} · обновлено: {updated}', {created: entry.created_at || '?', updated: entry.updated_at || '?'}))}
           </div>
+          ${hasPersonHistory ? '</div>' : ''}
         </div>
         ${personHistorySection}
       </div>
       <div class="detail-actions">
-        <button class="btn" onclick="document.getElementById('entityDetailPanel').remove()">${esc(_mgrCommonText('close', 'Закрыть'))}</button>
-        <button class="btn danger" onclick="entityMgr._detailDelete(${entry.id})">${esc(_mgrCommonText('delete', 'Удалить'))}</button>
-        <button class="btn primary" id="_dp_save">${esc(_mgrCommonText('save', 'Сохранить'))}</button>
+        <button class="btn btn-default" data-detail-close>${esc(_mgrCommonText('close', 'Закрыть'))}</button>
+        <button class="btn btn-danger" id="_dp_delete">${esc(_mgrCommonText('delete', 'Удалить'))}</button>
+        <button class="btn btn-primary" id="_dp_save">${esc(_mgrCommonText('save', 'Сохранить'))}</button>
       </div>
     `;
 
-    document.body.appendChild(panel);
+    const personRoot = document.getElementById('workspacePanelPerson');
+    (hasPersonHistory ? personRoot : document.body).appendChild(panel);
+    panel.querySelectorAll('[data-detail-close]').forEach(button => {
+      button.onclick = () => this._closeDetailPanel(panel);
+    });
+    panel.querySelector('#_dp_delete').onclick = () => this._detailDelete(entry.id, type, panel);
     if (hasPersonHistory) {
+      this._showPersonPanel(panel);
       panel.querySelectorAll('[data-detail-tab-btn]').forEach((btn) => {
         btn.onclick = () => this._setDetailTab(panel, btn.dataset.detailTabBtn);
       });
@@ -1967,50 +2015,88 @@ const entityMgr = {
     requestAnimationFrame(() => panel.classList.add('open'));
 
     panel.querySelector('#_dp_save').onclick = async () => {
+      const saveBtn = panel.querySelector('#_dp_save');
+      if (saveBtn.disabled) return;
       let data = {};
       try { data = JSON.parse(panel.querySelector('#_dp_json').value); } catch(e) { return showToast(_mgrUiText('entity.detail.invalid_json', 'Невалидный JSON'), 'error'); }
-      const saveBtn = panel.querySelector('#_dp_save');
+      saveBtn.disabled = true;
       saveBtn.classList.add('btn-processing');
       try {
-        await fetch(`/api/entities/${encodeURIComponent(this.currentType)}/update`, {
+        const response = await fetch(`/api/entities/${encodeURIComponent(type)}/update`, {
           method:'POST', headers:{'Content-Type':'application/json'},
           body:JSON.stringify({id: entry.id, title: panel.querySelector('#_dp_title').value, description: panel.querySelector('#_dp_desc').value, data})
         });
-        panel.remove();
-        this.loadEntries();
+        const payload = await response.json();
+        if (!response.ok || !(payload.ok === true || payload.success === true) || payload.entry?.success === false) {
+          throw new Error(payload.error || payload.entry?.error || `HTTP ${response.status}`);
+        }
+        if (panel.isConnected) {
+          this._closeDetailPanel(panel);
+          if (this.currentType === type) this.loadEntries();
+        }
         showToast(_mgrUiText('entity.detail.saved', 'Сохранено'), 'success');
-      } finally { saveBtn.classList.remove('btn-processing'); }
+      } catch (error) { showToast(_mgrUiError(error.message || error), 'error'); }
+      finally { saveBtn.classList.remove('btn-processing'); saveBtn.disabled = false; }
     };
   },
   _setDetailTab(panel, tabName) {
     panel.querySelectorAll('[data-detail-tab-btn]').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.detailTabBtn === tabName);
+      btn.setAttribute('aria-pressed', String(btn.dataset.detailTabBtn === tabName));
     });
     panel.querySelectorAll('[data-detail-tab-panel]').forEach((section) => {
       section.classList.toggle('detail-tab-hidden', section.dataset.detailTabPanel !== tabName);
     });
   },
-  async _loadPersonStateHistory(id, panel, entry) {
+  _validPersonStateHistory(history) {
+    return Array.isArray(history) && history.every(item => item && typeof item === 'object'
+      && !Array.isArray(item) && typeof item.action === 'string' && item.action.trim());
+  },
+  async _loadPersonStateHistory(id, panel, entry, focusAfter = false) {
     const container = panel.querySelector('#_dp_history_list');
     if (!container) return;
-    let history = Array.isArray(entry?.data?.state_history) ? entry.data.state_history : [];
+    const request = (container._historyRequest || 0) + 1;
+    container._historyRequest = request;
+    const isCurrent = () => panel.isConnected && container.isConnected && container._historyRequest === request;
+    container.setAttribute('aria-busy', 'true');
+    container.textContent = _personUiText('history.loading', 'Загрузка…');
     try {
-      const r = await fetch(`/api/person/${id}/state_history`);
-      if (r.ok) {
-        const d = await r.json();
-        if (Array.isArray(d.state_history)) history = d.state_history;
+      const response = await fetch(`/api/person/${encodeURIComponent(id)}/state_history`);
+      if (!response.ok) throw new Error('history unavailable');
+      const payload = await response.json();
+      if (!this._validPersonStateHistory(payload?.state_history)) throw new Error('invalid history');
+      if (isCurrent()) container.innerHTML = this._renderStateHistory(payload.state_history);
+    } catch (_) {
+      if (isCurrent()) {
+        const saved = entry?.data?.state_history;
+        const hasSaved = this._validPersonStateHistory(saved) && saved.length > 0;
+        const message = hasSaved
+          ? _personUiText('history.saved', 'Не удалось обновить историю. Показаны данные карточки.')
+          : _personUiText('history.unavailable', 'Не удалось загрузить историю состояния.');
+        container.innerHTML = `<div class="detail-history-notice" role="alert">${esc(message)}</div>
+          <button type="button" class="btn btn-secondary" data-history-retry>${esc(_personUiText('history.retry', 'Повторить'))}</button>
+          ${hasSaved ? this._renderStateHistory(saved) : ''}`;
+        container.querySelector('[data-history-retry]').onclick = () => this._loadPersonStateHistory(id, panel, entry, true);
       }
-    } catch (_) {}
-    container.innerHTML = this._renderStateHistory(history);
+    } finally {
+      if (isCurrent()) {
+        container.setAttribute('aria-busy', 'false');
+        if (focusAfter && !container.closest('.detail-tab-hidden') && document.activeElement === document.body) {
+          container.focus({preventScroll: true});
+        }
+      }
+    }
   },
   _renderStateHistory(history) {
-    if (!Array.isArray(history) || history.length === 0) {
-      return `<div class="detail-history-empty">${esc(_mgrUiText('entity.detail.state_history_empty', 'Переходов пока нет'))}</div>`;
+    if (!this._validPersonStateHistory(history)) return '';
+    if (history.length === 0) {
+      return `<div class="detail-history-empty">${esc(_personUiText('history.empty', 'Переходов пока нет'))}</div>`;
     }
     return history.map((item) => {
-      const action = String(item?.action || 'unknown');
-      const reason = String(item?.reason || '');
-      const refs = Array.isArray(item?.source_refs) ? item.source_refs : [];
+      const action = _personUiText(`history.actions.${item.action}`, _personUiText('history.other_action', 'Изменение состояния'));
+      const reasonText = _personText(item.reason);
+      const reason = reasonText ? _personUiText(`history.reasons.${reasonText}`, reasonText) : '';
+      const refs = Array.isArray(item.source_refs) ? item.source_refs.filter(ref => typeof ref === 'string' && ref.trim()) : [];
       return `<div class="detail-history-item">
         <div class="detail-history-action">${esc(action)}</div>
         ${reason ? `<div class="detail-history-reason">${esc(reason)}</div>` : ''}
@@ -2018,103 +2104,163 @@ const entityMgr = {
       </div>`;
     }).join('');
   },
-  async _detailDelete(id) {
-    const confirmed = await showAppConfirm(
-      _mgrUiFmt('entity.detail.delete_confirm', 'Удалить запись #{id}?', {id}),
-      {
-        title: _mgrCommonText('delete', 'Удалить'),
-        confirmLabel: _mgrCommonText('delete', 'Удалить'),
-        cancelLabel: _mgrCommonText('cancel', 'Отмена'),
-      },
-    );
-    if (!confirmed) return;
+  async _detailDelete(id, type = this.currentType, panel = document.getElementById('entityDetailPanel')) {
+    if (!panel?.isConnected || panel.dataset.deletePending === 'true') return;
+    panel.dataset.deletePending = 'true';
     try {
-      await fetch(`/api/entities/${encodeURIComponent(this.currentType)}/delete`, {
+      const confirmed = await showAppConfirm(
+        _mgrUiFmt('entity.detail.delete_confirm', 'Удалить запись #{id}?', {id}),
+        {
+          title: _mgrCommonText('delete', 'Удалить'),
+          confirmLabel: _mgrCommonText('delete', 'Удалить'),
+          cancelLabel: _mgrCommonText('cancel', 'Отмена'),
+        },
+      );
+      if (!confirmed || !panel.isConnected) return;
+      const response = await fetch(`/api/entities/${encodeURIComponent(type)}/delete`, {
         method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({id})
       });
-      document.getElementById('entityDetailPanel')?.remove();
-      this.loadEntries();
+      const payload = await response.json();
+      if (!response.ok || !(payload.ok === true || payload.success === true)) {
+        throw new Error(payload.error || `HTTP ${response.status}`);
+      }
+      if (panel.isConnected) {
+        this._closeDetailPanel(panel);
+        if (this.currentType === type) this.loadEntries();
+      }
       showToast(_mgrUiFmt('entity.detail.deleted', 'Удалено #{id}', {id}), 'success');
-    } catch(e) { showToast(_mgrUiError(e), 'error'); }
+    } catch(e) { showToast(_mgrUiError(e.message || e), 'error'); }
+    finally { panel.dataset.deletePending = 'false'; }
   },
-  async _loadPersonCard(id, panel, entry) {
+  _validPersonCard(detail) {
+    const record = value => value && typeof value === 'object' && !Array.isArray(value);
+    return record(detail) && detail.success !== false && record(detail.profile)
+      && ['identifiers', 'episodes', 'actions'].every(key => detail[key] === undefined || Array.isArray(detail[key]))
+      && (detail.explain == null || record(detail.explain));
+  },
+  async _loadPersonCard(id, panel, entry, focusAfter = false) {
     const container = panel.querySelector('#_dp_person_card');
     if (!container) return;
+    const request = (container._cardRequest || 0) + 1;
+    container._cardRequest = request;
+    const isCurrent = () => panel.isConnected && container.isConnected && container._cardRequest === request;
+    container.setAttribute('aria-busy', 'true');
+    container.textContent = _personUiText('card.loading', 'Загрузка…');
     try {
-      const r = await fetch(`/api/person/${id}`);
-      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const r = await fetch(`/api/person/${encodeURIComponent(id)}`);
+      if (!r.ok) throw new Error('person unavailable');
       const d = await r.json();
+      if (!this._validPersonCard(d)) throw new Error('invalid person');
+      if (!isCurrent()) return;
       container.innerHTML = this._renderPersonCard(d, entry);
-    } catch (e) {
-      container.innerHTML = `<div class="detail-history-empty">${esc(_mgrUiError(e.message || e))}</div>`;
+      if (!container.textContent.trim()) container.textContent = _personUiText('card.empty', 'Сведений пока нет.');
+      container.querySelectorAll('[data-person-action]').forEach(button => {
+        button.onclick = () => this.runPersonAction(id, button.dataset.personAction, panel);
+      });
+    } catch (_) {
+      if (isCurrent()) {
+        container.innerHTML = `<div class="detail-history-notice" role="alert">${esc(_personUiText('card.unavailable', 'Не удалось загрузить карточку человека.'))}</div>
+          <button type="button" class="btn btn-secondary" data-person-retry>${esc(_personUiText('card.retry', 'Повторить'))}</button>`;
+        container.querySelector('[data-person-retry]').onclick = () => this._loadPersonCard(id, panel, entry, true);
+      }
+    } finally {
+      if (isCurrent()) {
+        container.setAttribute('aria-busy', 'false');
+        if (focusAfter && document.activeElement === document.body && container.getClientRects().length) {
+          container.focus({preventScroll:true});
+        }
+      }
     }
   },
   _renderPersonCard(detail, entry) {
     const profile = detail?.profile || entry?.data || {};
-    const episodes = Array.isArray(detail?.episodes) ? detail.episodes : [];
-    const identifiers = Array.isArray(detail?.identifiers) ? detail.identifiers : [];
+    const episodes = _personRecords(detail?.episodes);
+    const identifiers = _personRecords(detail?.identifiers);
     const explain = detail?.explain || {};
-    const actions = Array.isArray(detail?.actions) ? detail.actions : [];
-    const personId = Number(detail?.person_id || profile.person_id || entry?.id || 0);
-    const summaryMedium = detail?.summary_medium || profile.summary_medium || '';
-    const summaryShort = profile.summary_short || '';
+    const actions = _personRecords(detail?.actions);
+    const summaryMedium = _personText(detail?.summary_medium || profile.summary_medium);
+    const summaryShort = _personText(profile.summary_short);
     const actionHtml = actions.length
-      ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">${actions.map((action) => (
-          action.locked
-            ? `<button class="btn" type="button" disabled title="locked">🔒 ${esc(action.label || action.id || 'action')}</button>`
-            : `<button class="btn" type="button" onclick="entityMgr.runPersonAction(${personId}, ${JSON.stringify(String(action.id || ''))})">${esc(action.label || action.id || 'action')}</button>`
-        )).join('')}</div>`
+      ? `<div class="person-detail-actions">${actions.map(action => {
+          const id = _personText(action.id);
+          const label = _personUiText('actions.'+id, _personText(action.label) || _personUiText('action', 'Действие'));
+          const allowed = !action.locked && ['forget', 'blacklist_conversations', 'unblacklist_conversations'].includes(id);
+          return allowed
+            ? `<button class="btn btn-default" type="button" data-person-action="${esc(id)}">${esc(label)}</button>`
+            : `<button class="btn btn-default" type="button" disabled title="${esc(_personUiText('unavailable', 'Действие недоступно'))}">${esc(label)}</button>`;
+        }).join('')}</div>`
       : '';
-    const identifierHtml = identifiers.length
-      ? identifiers.map((item) => `<div class="detail-history-item"><div class="detail-history-action">${esc(item.identifier_type || 'id')}</div><div class="detail-history-reason">${esc(item.value_redacted || '')}</div></div>`).join('')
-      : `<div class="detail-history-empty">${esc(_mgrUiText('entity.detail.identifiers_empty', 'Нет identifiers'))}</div>`;
-    const episodeHtml = episodes.length
-      ? episodes.slice(0, 8).map((item) => {
-          const episodeId = Number(item.episode_id || 0);
-          const openAction = episodeId ? `onclick="entityMgr.openEntity('episode', ${episodeId})"` : '';
-          return `<div class="detail-history-item" ${openAction} style="cursor:${episodeId ? 'pointer' : 'default'}">
-            <div class="detail-history-action">${esc(item.summary || item.title || `episode#${item.episode_id}`)}</div>
-            <div class="detail-history-reason">${esc(`${item.role_in_episode || 'participant'} · ${(item.relevance_score || 0).toFixed(2)}`)}</div>
-          </div>`;
-        }).join('')
-      : `<div class="detail-history-empty">${esc(_mgrUiText('entity.detail.episodes_empty', 'Нет episodes'))}</div>`;
-    const explainFamilies = Array.isArray(explain?.confidence_breakdown?.families)
-      ? explain.confidence_breakdown.families.map((item) => `${item.family}=${Number(item.score || 0).toFixed(2)}`).join(' · ')
-      : '';
+    const identifierHtml = identifiers.filter(item => _personText(item.value_redacted)).map(item => (
+      `<div class="detail-history-item"><div class="detail-history-action">${esc(_personUiText('identifiers.'+_personText(item.identifier_type), _personUiText('identifier', 'Идентификатор')))}</div><div class="detail-history-reason">${esc(item.value_redacted)}</div></div>`
+    )).join('');
+    const episodeHtml = episodes.slice(0, 8).map(item => {
+      const rawId = Number(item.episode_id);
+      const episodeId = Number.isSafeInteger(rawId) && rawId > 0
+        && (typeof item.episode_id === 'number' || typeof item.episode_id === 'string') ? rawId : 0;
+      const openAction = episodeId ? `onclick="entityMgr.openEntity('episode', ${episodeId})"` : '';
+      const tag = episodeId ? 'button' : 'div';
+      const date = _personTimestamp(item.ts_end);
+      const title = _personText(item.summary) || _personText(item.title) || `${_personUiText('episode', 'Эпизод')}${episodeId ? ' №'+episodeId : ''}`;
+      const role = _personText(item.role_in_episode);
+      const score = _personScore(item.relevance_score);
+      const metadata = [role ? _personUiText('roles.'+role, _personUiText('other_role', 'Другая роль')) : '', score].filter(Boolean).join(' · ');
+      return `<${tag} class="detail-history-item person-episode${episodeId ? ' detail-history-link' : ''}${date ? ' has-date' : ''}" ${episodeId ? 'type="button"' : ''} ${openAction}>
+        ${date ? `<time class="person-episode-date" datetime="${esc(date.iso)}" title="${esc(date.full)}" aria-label="${esc(date.full)}">${esc(date.short)}</time>` : ''}
+        <span class="person-episode-copy"><span class="detail-history-action">${esc(title)}</span>
+        ${metadata ? `<span class="detail-history-reason">${esc(metadata)}</span>` : ''}</span>
+      </${tag}>`;
+    }).join('');
+    const families = _personRecords(explain?.confidence_breakdown?.families).map(item => {
+          const score = _personScore(item.score);
+          return score ? `${_personUiText('families.'+_personText(item.family), _personUiText('other_source', 'Другой источник'))}: ${score}` : '';
+        }).filter(Boolean).join(' · ');
+    const explanation = _personText(explain.explanation);
+    const fields = [
+      ['status', _personText(profile.status) ? _personUiText('statuses.'+profile.status, _personUiText('unknown_status', 'Неизвестный статус')) : ''],
+      ['importance_score', _personScore(profile.importance_score)],
+      ['identity_confidence', _personScore(profile.identity_confidence)],
+      ['primary_area', _personText(profile.primary_area)],
+    ].filter(([,value]) => value !== '').map(([key,value]) => (
+      `<div class="detail-field"><span class="detail-field-key">${esc(_personUiText('fields.'+key, key))}</span><span class="detail-field-val">${esc(value)}</span></div>`
+    )).join('');
     return `
       ${summaryShort ? `<div class="task-desc"><strong>${esc(summaryShort)}</strong></div>` : ''}
       ${summaryMedium ? `<div class="task-desc">${esc(summaryMedium)}</div>` : ''}
-      <div class="detail-fields">
-        <div class="detail-field"><span class="detail-field-key">status</span><span class="detail-field-val">${esc(profile.status || '')}</span></div>
-        <div class="detail-field"><span class="detail-field-key">importance</span><span class="detail-field-val">${esc(String(profile.importance_score ?? ''))}</span></div>
-        <div class="detail-field"><span class="detail-field-key">identity</span><span class="detail-field-val">${esc(String(profile.identity_confidence ?? ''))}</span></div>
-        <div class="detail-field"><span class="detail-field-key">area</span><span class="detail-field-val">${esc(profile.primary_area || '')}</span></div>
-      </div>
-      <div class="detail-section"><label>${esc(_mgrUiText('entity.detail.identifiers_label', 'Identifiers'))}</label>${identifierHtml}</div>
-      <div class="detail-section"><label>${esc(_mgrUiText('entity.detail.episodes_label', 'Recent episodes'))}</label>${episodeHtml}</div>
-      <div class="detail-section"><label>${esc(_mgrUiText('entity.detail.explain_label', 'Explain'))}</label>
-        <div class="task-desc">${esc(explain.explanation || '')}</div>
-        ${explainFamilies ? `<div class="task-desc">${esc(explainFamilies)}</div>` : ''}
-      </div>
+      ${identifierHtml || fields || explanation || families || episodeHtml ? '<div class="person-card-grid">' : ''}
+      ${identifierHtml ? `<div class="detail-section person-content-card"><label>${esc(_personUiText('identifiers_label', 'Идентификаторы'))}</label>${identifierHtml}</div>` : ''}
+      ${fields || explanation || families ? `<div class="person-card-column">
+      ${fields ? `<div class="detail-fields person-content-card">${fields}</div>` : ''}
+      ${explanation || families ? `<div class="detail-section person-content-card"><label>${esc(_personUiText('explain_label', 'Основания'))}</label>
+        ${explanation ? `<div class="task-desc">${esc(explanation)}</div>` : ''}
+        ${families ? `<div class="task-desc">${esc(families)}</div>` : ''}
+      </div>` : ''}
+      </div>` : ''}
+      ${episodeHtml ? `<div class="detail-section person-content-card person-episodes"><label>${esc(_personUiText('episodes_label', 'Последние эпизоды'))}</label>${episodeHtml}</div>` : ''}
+      ${identifierHtml || fields || explanation || families || episodeHtml ? '</div>' : ''}
       ${actionHtml}
     `;
   },
-  async runPersonAction(personId, actionId) {
-    if (!personId || !actionId) return;
-    if (actionId === 'forget') {
-      try {
+  async runPersonAction(personId, actionId, panel = document.getElementById('entityDetailPanel')) {
+    if (!panel?.isConnected || panel.dataset.entityType !== 'person_profile' ||
+        panel.dataset.entityId !== String(personId) || panel.dataset.personActionPending === 'true' ||
+        !['forget', 'blacklist_conversations', 'unblacklist_conversations'].includes(actionId)) return;
+    panel.dataset.personActionPending = 'true';
+    panel.setAttribute('aria-busy', 'true');
+    try {
+      if (actionId === 'forget') {
         const previewRes = await fetch(`/api/person/${personId}/forget_preview`);
         const preview = await previewRes.json();
+        if (!panel.isConnected || workspaceMgr.active() !== 'person') return;
         if (!previewRes.ok || !preview.success) throw new Error(preview.error || `HTTP ${previewRes.status}`);
         const confirmed = await showAppConfirm(
-          preview.summary || `Forget person#${personId}?`,
+          preview.summary || _personUiText('forget_question', 'Забыть этого человека?'),
           {
-            title: _mgrUiText('entity.person.forget_title', 'Forget Person'),
-            confirmLabel: _mgrUiText('entity.person.forget_confirm', 'Forget'),
+            title: _personUiText('forget_title', 'Забыть человека'),
+            confirmLabel: _personUiText('actions.forget', 'Забыть'),
             cancelLabel: _mgrCommonText('cancel', 'Отмена'),
           },
         );
-        if (!confirmed) return;
+        if (!confirmed || !panel.isConnected) return;
         const actionRes = await fetch(`/api/person/${personId}/action`, {
           method:'POST',
           headers:{'Content-Type':'application/json'},
@@ -2122,16 +2268,12 @@ const entityMgr = {
         });
         const payload = await actionRes.json();
         if (!actionRes.ok || !payload.success) throw new Error(payload.error || `HTTP ${actionRes.status}`);
-        document.getElementById('entityDetailPanel')?.remove();
-        await this.loadEntries();
-        showToast(payload.summary || `Forgot person#${personId}`, 'success');
-      } catch (e) {
-        showToast(_mgrUiError(e.message || e), 'error');
-      }
-      return;
-    }
-    if (actionId === 'blacklist_conversations' || actionId === 'unblacklist_conversations') {
-      try {
+        if (panel.isConnected) {
+          this._closeDetailPanel(panel);
+          if (this.currentType === 'person_profile') await this.loadEntries();
+        }
+        showToast(payload.summary || _personUiText('forgotten', 'Данные человека удалены'), 'success');
+      } else {
         const actionRes = await fetch(`/api/person/${personId}/action`, {
           method:'POST',
           headers:{'Content-Type':'application/json'},
@@ -2139,25 +2281,46 @@ const entityMgr = {
         });
         const payload = await actionRes.json();
         if (!actionRes.ok || !payload.success) throw new Error(payload.error || `HTTP ${actionRes.status}`);
-        await this.openEntity('person_profile', personId);
+        if (panel.isConnected) await this._loadPersonCard(personId, panel, {id:personId});
         showToast(
-          payload.conversation_blacklisted ? 'Conversation details blacklisted' : 'Conversation details restored',
+          payload.conversation_blacklisted
+            ? _personUiText('conversations_blocked', 'Подробности бесед исключены')
+            : _personUiText('conversations_restored', 'Подробности бесед восстановлены'),
           'success',
         );
-      } catch (e) {
-        showToast(_mgrUiError(e.message || e), 'error');
       }
+    } catch (e) {
+      showToast(_mgrUiError(e.message || e), 'error');
+    } finally {
+      panel.dataset.personActionPending = 'false';
+      panel.removeAttribute('aria-busy');
     }
   },
   // Open entity detail from anywhere (chat, feed, etc.)
   async openEntity(typeId, entryId) {
+    const request = ++this._detailRequest;
+    const workspace = typeof workspaceMgr !== 'undefined' ? workspaceMgr.active() : null;
+    const navigation = workspace === null ? null : workspaceMgr.navigationVersion();
     this.currentType = typeId;
+    const existing = document.getElementById('entityDetailPanel');
+    if (typeId === 'person_profile' && existing?.dataset.entityType === typeId &&
+        existing.dataset.entityId === String(entryId)) {
+      existing.dataset.detailRequest = String(request);
+      this._showPersonPanel(existing);
+      return;
+    }
     try {
       const r = await fetch(`/api/entities/${encodeURIComponent(typeId)}/${entryId}`);
       const d = await r.json();
-      if (d.entry) this._openDetailPanel(d.entry);
+      if (request !== this._detailRequest || (navigation !== null && workspaceMgr.navigationVersion() !== navigation)) return;
+      if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
+      if (d.entry) this._openDetailPanel(d.entry, typeId);
       else showToast(_mgrUiText('entity.not_found', 'Не найдено'), 'error');
-    } catch(e) { showToast(_mgrUiError(e.message), 'error'); }
+    } catch(e) {
+      if (request === this._detailRequest && (navigation === null || workspaceMgr.navigationVersion() === navigation)) {
+        showToast(_mgrUiError(e.message), 'error');
+      }
+    }
   },
   showCreate() {
     if (!this.currentType) return;
@@ -2169,10 +2332,10 @@ const entityMgr = {
       <h3>${esc(_mgrUiFmt('entity.create.title', 'Новая запись — {type}', {type: this.currentType}))}</h3>
       <label>${esc(_mgrCommonText('title_label', 'Название'))}</label><input id="_et" value="">
       <label>${esc(_mgrCommonText('description_label', 'Описание'))}</label><textarea id="_ed" rows="3"></textarea>
-      <label>${esc(_mgrUiText('entity.create.data_label', 'Данные (JSON)'))}</label><textarea id="_ej" rows="10" style="font-family:monospace;font-size:12px">${esc(templateJson)}</textarea>
+      <label>${esc(_mgrUiText('entity.create.data_label', 'Данные (JSON)'))}</label><textarea id="_ej" rows="10" class="mgr-json-input">${esc(templateJson)}</textarea>
       <div class="modal-actions">
-        <button class="btn" onclick="this.closest('.mgr-modal').remove()">${esc(_mgrCommonText('cancel', 'Отмена'))}</button>
-        <button class="btn primary" id="_esave">${esc(_mgrCommonText('create', 'Создать'))}</button>
+        <button class="btn btn-default" onclick="this.closest('.mgr-modal').remove()">${esc(_mgrCommonText('cancel', 'Отмена'))}</button>
+        <button class="btn btn-primary" id="_esave">${esc(_mgrCommonText('create', 'Создать'))}</button>
       </div>
     </div>`;
     document.body.appendChild(m);
@@ -2197,10 +2360,26 @@ const entityMgr = {
       const r = await fetch(`/api/entities/${encodeURIComponent(this.currentType)}/delete`, {
         method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({id})
       });
-      if (!r.ok) { const d = await r.json().catch(()=>({})); showToast(_mgrUiError(d.error || r.status), 'error'); return; }
+      const d = await r.json().catch(()=>({}));
+      if (!r.ok) { showToast(_mgrUiError(d.error || r.status), 'error'); return; }
       await this.loadEntries();
-      showToast(_mgrUiFmt('entity.detail.deleted', 'Удалено #{id}', {id}), 'success');
+      const key = Array.isArray(d.files_removed) && d.files_removed.length ? 'entity.files_removed' : 'entity.detail.deleted';
+      showToast(_mgrUiFmt(key, 'Удалено #{id}', {id}), 'success');
     } catch(e) { showToast(_mgrUiError(e), 'error'); }
+  },
+  async keep(id, btn) {
+    if (!this.currentType) return;
+    if (btn) btn.disabled = true;
+    try {
+      const r = await fetch(`/api/entities/${encodeURIComponent(this.currentType)}/keep`, {
+        method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({id})
+      });
+      const d = await r.json().catch(()=>({}));
+      if (!r.ok) { showToast(_mgrUiError(d.error || r.status), 'error'); return; }
+      await this.loadEntries();
+      showToast(_mgrUiFmt('entity.delete_request.kept', 'Оставлено #{id}', {id}), 'success');
+    } catch(e) { showToast(_mgrUiError(e), 'error'); }
+    finally { if (btn?.isConnected) btn.disabled = false; }
   }
 };
 

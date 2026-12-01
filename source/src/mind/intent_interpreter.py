@@ -428,13 +428,13 @@ class IntentInterpreter:
     }
 
     def resolve_capability(self, intent_kind: str) -> list[dict]:
-        """Resolve an intent kind to graph nodes that advertise the capability.
+        """Resolve an intent kind to paired devices that advertise the capability.
 
         Args:
             intent_kind: command_type, device_type, or capability name.
 
         Returns:
-            List of node dicts (from device_nodes / resource_nodes) whose
+            List of device dicts (from ``satellite_device``) whose
             ``data.capabilities`` includes the resolved capability. Empty
             if no entity manager, no capability mapping, or no matches.
         """

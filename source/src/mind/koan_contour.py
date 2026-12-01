@@ -110,7 +110,7 @@ SUBCONSCIOUS_CONFIG = ContourConfig(
 #
 # Каждая фоновая задача имеет origin — кто её сгенерировал:
 #   user   — пользователь через любой канал (GUI, Telegram, voice)
-#   koan   — сам Коан из верхнего слоя (api/agent.py, стратегия)
+#   koan   — сам Коан из верхнего слоя (executor.py / api/consciousness.py, стратегия)
 #   system — инфраструктура (reflections/modes/*, infrastructure_readiness,
 #            self_action, self_evaluator, scheduler, peer_protocol reactions)
 #

@@ -351,59 +351,58 @@ __all__ = [
 
 # ── RG-13: capability lookup ────────────────────────────────────────────────
 
-_CAPABILITY_NODE_TYPES = ("device_nodes", "resource_nodes")
+_CAPABILITY_ENTITY_TYPE = "satellite_device"
 
 
 def find_nodes_with_capability(em: Any,
                                capability: str,
                                *,
-                               type_id: Optional[str] = None,
                                limit: int = 10
                                ) -> List[Dict[str, Any]]:
-    """RG-13: nodes that advertise ``capability``.
+    """RG-13: paired devices that advertise ``capability``.
+
+    Capabilities live on ``satellite_device`` entries written by pairing;
+    the old graph's device nodes are not read (ГР-13).
 
     Args:
       em: EntityManager (None → empty list).
       capability: capability name to match (case-insensitive).
-      type_id: restrict to one node entity type ("device_nodes" or
-               "resource_nodes"). If None, both are searched.
       limit: cap on returned entries.
 
-    Returns: list of normalized node dicts with at least
+    Returns: list of normalized device dicts with at least
       ``id``, ``node_type``, ``label``, ``capabilities``, ``last_seen``.
-    Sorted by ``last_seen`` desc (string sort — ISO timestamps).
-    Empty list if neither type is available.
+    Sorted by ``last_seen`` desc (string sort — ISO timestamps); a device
+    without it falls back to ``last_sync``.
+    Empty list if the type is not available.
     """
     if em is None or not capability:
         return []
     cap = str(capability).strip().lower()
     if not cap:
         return []
-    targets = (type_id,) if type_id else _CAPABILITY_NODE_TYPES
+    if not _entity_type_available(em, _CAPABILITY_ENTITY_TYPE):
+        return []
     out: List[Dict[str, Any]] = []
-    for node_type in targets:
-        if not _entity_type_available(em, node_type):
+    for row in _safe_list(em, _CAPABILITY_ENTITY_TYPE):
+        data = row.get("data") or {}
+        if not isinstance(data, dict):
             continue
-        for row in _safe_list(em, node_type):
-            data = row.get("data") or {}
-            if not isinstance(data, dict):
-                continue
-            caps = data.get("capabilities") or []
-            if isinstance(caps, str):
-                caps_norm = [caps.lower()]
-            elif isinstance(caps, (list, tuple, set)):
-                caps_norm = [str(c).lower() for c in caps]
-            else:
-                caps_norm = []
-            if cap not in caps_norm:
-                continue
-            out.append({
-                "id": row.get("id") or row.get("entry_id") or "",
-                "node_type": node_type,
-                "label": row.get("title") or data.get("label") or "",
-                "capabilities": list(caps_norm),
-                "last_seen": data.get("last_seen") or "",
-                "data": dict(data),
-            })
+        caps = data.get("capabilities") or []
+        if isinstance(caps, str):
+            caps_norm = [caps.lower()]
+        elif isinstance(caps, (list, tuple, set)):
+            caps_norm = [str(c).lower() for c in caps]
+        else:
+            caps_norm = []
+        if cap not in caps_norm:
+            continue
+        out.append({
+            "id": row.get("id") or row.get("entry_id") or "",
+            "node_type": _CAPABILITY_ENTITY_TYPE,
+            "label": row.get("title") or data.get("device_name") or data.get("label") or "",
+            "capabilities": list(caps_norm),
+            "last_seen": data.get("last_seen") or data.get("last_sync") or "",
+            "data": dict(data),
+        })
     out.sort(key=lambda r: r["last_seen"], reverse=True)
     return out[: max(1, int(limit))]

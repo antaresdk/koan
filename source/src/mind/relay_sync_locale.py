@@ -11,6 +11,10 @@ SYNC_KIND_UI_LOCALE = "ui_locale"
 
 
 def _relay_creds(mind: Any) -> dict[str, str]:
+    """`access_token` — секрет (T-1092): публичный `get()` его прячет в
+    `extra_hidden_keys`. Если `extra` из `get()` уже несёт токен (старое
+    хранилище / тестовый дубль) — берём как есть; иначе достаём приватным
+    `resolve_extra`, методом хранилища, мимо диспетчера."""
     credential_store = getattr(mind, "credential_store", None)
     if credential_store is None or not hasattr(credential_store, "get"):
         return {}
@@ -28,6 +32,15 @@ def _relay_creds(mind: Any) -> dict[str, str]:
             return {}
     if not isinstance(extra, dict):
         return {}
+    if not extra.get("access_token"):
+        resolver = getattr(credential_store, "resolve_extra", None)
+        if callable(resolver):
+            try:
+                full_extra = resolver(result.get("credential_ref") or "sangha_relay")
+            except Exception:
+                full_extra = None
+            if isinstance(full_extra, dict) and full_extra.get("access_token"):
+                extra = full_extra
     relay_url = str(extra.get("relay_url") or "").strip()
     access_token = str(extra.get("access_token") or "").strip()
     device_id = str(extra.get("device_id") or "").strip()
@@ -52,6 +65,8 @@ def publish_ui_locale_to_relay(mind: Any, locale_code: str) -> dict[str, Any]:
     if code not in ("en", "ru", "zh", "ar"):
         return {"ok": False, "skipped": True, "reason": "relay_locale_unsupported"}
 
+    from instruments_path import ensure_instruments_on_path
+    ensure_instruments_on_path()
     from base_plugins.relay_connect_helpers import _api_post_auth
 
     url = creds["relay_url"] + "/api/v1/sync/state"

@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
 from perception.hardware_health import HardwareHealthProbe, Sample
-from signal_window import SignalEvent, SignalWindow
+from domain_services import DeliveryMeta, SpeechActivitySnapshot
 
 # ── Defaults ─────────────────────────────────────────────────────────────
 
@@ -72,7 +72,8 @@ class MicProcessor:
     def __init__(
         self,
         *,
-        signal_window: SignalWindow,
+        on_speech_state,
+        on_transcript=None,
         vad_fn: Callable[[Any], bool],
         enabled: bool = False,
         stt_fn: Optional[Callable[[list[Any]], str]] = None,
@@ -83,7 +84,8 @@ class MicProcessor:
         min_voiced_frames: int = DEFAULT_MIN_VOICED_FRAMES,
         max_silence_frames: int = DEFAULT_MAX_SILENCE_FRAMES,
     ) -> None:
-        self._sw = signal_window
+        self._on_speech_state = on_speech_state
+        self._on_transcript = on_transcript
         self._vad_fn = vad_fn
         self._enabled = bool(enabled)
         self._stt_fn = stt_fn
@@ -119,16 +121,17 @@ class MicProcessor:
         self._handle = self._open_fn()
 
     def stop(self) -> None:
-        if self._handle is None:
-            return
-        if self._close_fn is not None:
-            try:
-                self._close_fn(self._handle)
-            except Exception:
-                pass
-        self._handle = None
-        self._seg = _SegmentState()
-        self._segment_frames = []
+        try:
+            if self._seg.open:
+                import time
+                self._emit_speech_ended(time.time())
+        finally:
+            if self._handle is not None:
+                try:
+                    if self._close_fn is not None:
+                        self._close_fn(self._handle)
+                finally:
+                    self._handle = None
 
     def set_enabled(self, value: bool) -> None:
         """Toggle privacy gate at runtime. Closes handle when going off."""
@@ -184,6 +187,9 @@ class MicProcessor:
             else:
                 self._seg.voiced_frames += 1
                 self._segment_frames.append(frame)
+                if ts - self._seg.started_ts >= MAX_SEGMENT_DURATION_SEC or len(self._segment_frames) >= 4096:
+                    emitted.append(self._emit_speech_ended(ts))
+                    seg_ended = True
         else:
             self._seg.pending_voiced = 0
             if self._seg.open:
@@ -209,62 +215,30 @@ class MicProcessor:
     # ── emit helpers ──
 
     def _emit_speech_started(self, ts: float) -> Optional[str]:
-        try:
-            ev = self._sw.write(
-                kind="external_signal",
-                ts=ts,
-                source_device_id=self._device_id,
-                payload={
-                    "event_type": "speech_segment_started",
-                    "modality": "microphone",
-                },
-                provenance={"source": "mic_processor"},
-            )
-        except ValueError:
-            return None
-        return _signal_id(ev)
+        return self._deliver_speech(ts, active=True, density=1.0)
+
+    def _deliver_speech(self, ts, *, active, density):
+        message_id = f"speech:{self._device_id}:{ts}:{int(active)}"
+        value = SpeechActivitySnapshot(DeliveryMeta(message_id, self._device_id, ts, ts),
+            active, density, 1 if density else 0, "unknown" if density else "", ts + 30)
+        result = self._on_speech_state(value)
+        if result is False or getattr(result, "status", "accepted") not in {"accepted", "duplicate"}:
+            raise RuntimeError("speech delivery unavailable")
+        return message_id
 
     def _emit_speech_ended(self, ts: float) -> Optional[str]:
         duration = max(0.0, ts - self._seg.started_ts)
-        transcript: Optional[str] = None
         if self._stt_fn is not None and self._segment_frames:
-            try:
-                raw = self._stt_fn(list(self._segment_frames))
-                if raw:
-                    if len(raw) > TRANSCRIPT_TRUNCATE_CHARS:
-                        raw = raw[: TRANSCRIPT_TRUNCATE_CHARS - 1] + "…"
-                    transcript = raw
-            except Exception:
-                transcript = None
-
-        payload: dict[str, Any] = {
-            "event_type": "speech_segment_ended",
-            "modality": "microphone",
-            "duration_sec": round(duration, 3),
-            "voiced_frames": self._seg.voiced_frames,
-        }
-        if transcript:
-            payload["transcript"] = transcript
-
-        # reset segment before write so a write failure doesn't leave us hanging.
+            transcript = self._stt_fn(list(self._segment_frames))
+            if transcript:
+                if self._on_transcript is None:
+                    raise RuntimeError("transcript canonical importer unavailable")
+                # Standalone recognition pipeline owns evidence/comparison/durable import.
+                result = self._on_transcript((transcript if len(transcript) <= TRANSCRIPT_TRUNCATE_CHARS else transcript[:TRANSCRIPT_TRUNCATE_CHARS - 1] + "…"),
+                    started_at=self._seg.started_ts, ended_at=ts, device_id=self._device_id)
+                if not result:
+                    raise RuntimeError("transcript canonical import failed")
+        message_id = self._deliver_speech(ts, active=False, density=min(1.0, duration / 30))
         self._seg = _SegmentState()
         self._segment_frames = []
-
-        try:
-            ev = self._sw.write(
-                kind="external_signal",
-                ts=ts,
-                source_device_id=self._device_id,
-                payload=payload,
-                provenance={"source": "mic_processor"},
-            )
-        except ValueError:
-            return None
-        return _signal_id(ev)
-
-
-def _signal_id(ev: SignalEvent) -> str:
-    sid = getattr(ev, "id", None) or getattr(ev, "signal_id", None)
-    if sid is not None:
-        return str(sid)
-    return f"{ev.kind}:{ev.ts}"
+        return message_id

@@ -35,7 +35,13 @@ class FeedMixin:
         if extra:
             evt_data["extra"] = extra
 
-        # SSEBus: основной канал доставки в GUI
+        # Один путь доставки, иначе /api/events получит activity дважды:
+        # очередь GUI (в gui_server это мост на шину, в gui_app — legacy-очередь),
+        # а без GUI — шина напрямую.
+        ge = getattr(self._tools_manager, '_gui_events', None) if self._tools_manager else None
+        if ge is not None:
+            ge.put({"event": "activity", "data": evt_data})
+            return
         try:
             from sse_bus import SSEBus
             bus = SSEBus.instance()
@@ -43,12 +49,6 @@ class FeedMixin:
                      channel="background")
         except Exception:
             pass
-
-        # Legacy: gui_events queue (fallback)
-        if self._tools_manager and hasattr(self._tools_manager, '_gui_events'):
-            ge = self._tools_manager._gui_events
-            if ge is not None:
-                ge.put({"event": "activity", "data": evt_data})
 
     def _push_feed(self, event_type: str, title: str, body: str = "",
                    data: dict = None, source: str = "system",

@@ -162,7 +162,7 @@ class RebalanceMixin:
                 "reflect", "task", "review", "context_process",
                 "housekeep", "audit", "research", "learn",
                 "digest", "knowledge_process", "self_review",
-                "strategy", "device_learn", "resource_learn",
+                "strategy", "device_learn",
             }
             weights_changed = False
             order_changed = False

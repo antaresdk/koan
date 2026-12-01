@@ -1,4 +1,4 @@
-﻿"""
+"""
 Koan Tool Schemas — JSON Schema для всех встроенных инструментов.
 
 Используется для:
@@ -19,7 +19,7 @@ Koan Tool Schemas — JSON Schema для всех встроенных инст�
   get_ollama_tools(), get_description(), get_all_descriptions()
 """
 
-from typing import Dict, List, Optional
+from typing import Callable, Dict, List, Optional
 
 
 # ════════════════════════════════════════════════════
@@ -311,8 +311,9 @@ _register("entity_type_update", "Обновить тип сущности и п�
     "schema":      _p("object", "Новая JSON-схема полей"),
 })
 
-_register("entity_type_remove", "Удалить динамический тип сущности и все его данные.", {
+_register("entity_type_remove", "Удалить динамический тип сущности. Тип с записями удаляется только вместе с данными и только с drop_entries=true.", {
     "type": _p("string", "ID типа для удаления", required=True),
+    "drop_entries": _p("boolean", "true — удалить тип вместе со всеми его записями (необратимо)"),
 })
 
 _register("entity_add", "Добавить запись в сущность любого типа.", {
@@ -502,6 +503,25 @@ _register("look",
     "monitor":          _p("integer", "Для target=desktop: номер монитора (default 1)"),
     "full_page":        _p("boolean", "Для target=browser: полная страница со скроллом"),
     "label":            _p("string",  "Метка в имени файла (для удобства поиска)"),
+})
+
+# The Body: what body_request offers is found in the desktop programs (body_bridge), so its schema is
+# built when the tools are given out; this one stands only where the bridge cannot be read.
+_register("body_request",
+    "Тело Koan: глаза, граф экранов, слой поверх экрана, руки и моторная память на компьютере человека. "
+    "Список операций даёт body_request(tool='space', op='describe', reason='что умеет Тело').", {
+    "tool":   _p("string", "инструмент Тела", required=True),
+    "op":     _p("string", "операция инструмента", required=True),
+    "args":   _p("object", "аргументы операции"),
+    "reason": _p("string", "зачем это нужно, одной строкой", required=True),
+})
+
+_register("body_wait",
+    "Тело Koan: дождаться конца запроса, на который body_request ответил status running "
+    "(рамка на слое, исполнение рук, сборка профиля). Приходит событие finished со status, applied, "
+    "data, error, либо timed_out: true. Один вызов ждёт не дольше 60 с.", {
+    "request_id": _p("string", "номер из ответа running; пусто — конец любого запроса"),
+    "timeout_ms": _p("integer", "сколько ждать, до 60000 (по умолчанию 30000)"),
 })
 
 _register("site_inspect", "Осмотреть сайт глазами: открыть, прочитать текст, прокрутить ВСЮ страницу, "
@@ -853,6 +873,8 @@ _register("plugin_create", "Создать плагин целиком (код �
     "description": _p("string", "Описание плагина", required=True),
     "args":        _p("object", "Словарь аргументов {имя: описание}", required=True),
     "code":        _p("string", "Полный Python-код функции run(**kwargs)", required=True),
+    "access":      _p("object", "Допуск к сущностям {\"read\": [типы], \"write\": [типы]}; "
+                                "вне списка мост отказывает, ключей и личных данных людей созданному плагину нет"),
 })
 
 _register("plugin_remove", "Удалить плагин: .py и .md файлы, выгрузить из памяти.", {
@@ -957,25 +979,44 @@ _register("credential_save", "Сохранить credential (логин/паро
     ),
     "username": _p("string", "Логин / имя пользователя / email"),
     "password": _p("string", "Пароль / токен / API-ключ"),
-    "extra":    _p("object", "Доп. данные (dict): login_procedure, verify_text, domain и т.д."),
+    "extra":    _p(
+        "object",
+        "Доп. данные (dict): login_procedure, verify_text, domain и т.д. "
+        "Шаги login_procedure значений не хранят: text у шага type снимается, "
+        "нераспознанное поле получает field='unknown'.",
+    ),
 })
 
-_register("credential_get", "Получить credential по имени сервиса. Возвращает логин, пароль и extra.", {
-    "service": _p("string", "Имя сервиса / домен", required=True),
-})
+_register(
+    "credential_get",
+    (
+        "Получить credential по имени сервиса. Возвращает логин, notes, "
+        "has_password и credential_ref. Значение (пароль) не возвращается "
+        "никогда — модель получает только ссылку credential_ref, значение "
+        "показывается владельцу отдельным путём мимо модели."
+    ),
+    {
+        "service": _p("string", "Имя сервиса / домен", required=True),
+    },
+)
 
-_register("credential_list", "Список всех сохранённых сервисов (без паролей, только имена и метаданные).")
+_register(
+    "credential_list",
+    "Список сохранённых сервисов пользователя (без паролей, только имена и "
+    "метаданные): каждая запись несёт has_password и credential_ref.",
+)
 
 _register(
     "credential_list_by_service",
     (
         "Получить ВСЕ credentials для домена/сервиса (поиск по префиксу). "
-        "Если на mail.ru 3 ящика — вернёт все 3."
+        "Если на mail.ru 3 ящика — вернёт все 3. Значений не возвращает: "
+        "каждая запись несёт has_password и credential_ref вместо пароля."
     ),
     {
         "domain": _p(
             "string",
-            "Домен сервиса (например 'mail.ru'). Найдёт: mail.ru, mail.ru/user, mail.ru:other",
+            "Домен сервиса (например 'mail.ru'). Найдёт: mail.ru, mail.ru/<login>, mail.ru:<label>",
             required=True,
         ),
     },
@@ -989,7 +1030,7 @@ _register("credential_update", "Обновить credential: пароль, ло�
     "service":  _p("string", "Имя сервиса", required=True),
     "password": _p("string", "Новый пароль"),
     "username": _p("string", "Новый логин"),
-    "extra":    _p("object", "Обновить доп. данные"),
+    "extra":    _p("object", "Обновить доп. данные (шаги login_procedure — без значений, как в credential_save)"),
 })
 
 
@@ -1349,6 +1390,27 @@ _register("project_info", "Информация о проекте: файлы, �
     "name": _p("string", "Имя проекта (папка в projects/)", required=True),
 })
 
+_register(
+    "project_build",
+    (
+        "Пересобрать базовый проект собранного Koan (глаза, тело, граф ресурсов) из рабочей копии "
+        "build/projects/<проект> и поставить сборку на место активной после проверки манифеста. "
+        "Включённое тело на время замены закрывается и поднимается снова. Сборка, не прошедшая "
+        "проверку, не ставится — работает прежняя."
+    ),
+    {
+    "name": _p("string", "Имя базового проекта: eyes, body или resource-graph", required=True),
+    },
+)
+
+_register(
+    "project_reset",
+    "Сбросить базовый проект собранного Koan к базовой сборке, которую положила сборка Koan.",
+    {
+    "name": _p("string", "Имя базового проекта: eyes, body или resource-graph", required=True),
+    },
+)
+
 
 # ── Скиллы (паттерны задач) — схемы ───────────────
 
@@ -1421,19 +1483,6 @@ _register(
     {
         "query": _p("string",  "Что ищем (label, kind, dedup_key)", required=True),
         "limit": _p("integer", "Макс число элементов (default 8)"),
-    },
-)
-
-_register(
-    "signal_window_recent",
-    (
-        "Read-only слепок последних N секунд in-memory signal_window. "
-        "Возвращает пустой список, если signal_window отключён "
-        "(feature flag enable_signal_window=off)."
-    ),
-    {
-        "seconds": _p("integer", "Сколько последних секунд читать (default 60)"),
-        "kinds":   _p("array",   "Фильтр по kind событий", items={"type": "string"}),
     },
 )
 
@@ -1514,14 +1563,26 @@ _register(
     "add_email_channel",
     (
         "Safely connect a read-only email channel. Prefer secrets_ref="
-        "'credential:<account>' when the secret is already in the vault. "
+        "'credential_ref:<account>' when the secret is already in the vault "
+        "('credential:<account>' is accepted as a legacy alias). "
         "If a one-shot app_password is provided, the tool immediately stores "
         "it in CredentialStore and returns only sanitized status fields."
     ),
     {
         "account": _p("string", "Email account to connect, e.g. user@mail.ru", required=True),
-        "secrets_ref": _p("string", "Optional credential reference, e.g. credential:user@mail.ru"),
-        "app_password": _p("string", "Optional one-shot IMAP app password. Do not echo it after calling this tool."),
+        "secrets_ref": _p(
+            "string",
+            "Optional credential reference, e.g. credential_ref:user@mail.ru "
+            "('credential:user@mail.ru' accepted as legacy).",
+        ),
+        "app_password": _p(
+            "string",
+            "Optional one-shot IMAP app password, and the LESS preferred of the two entries: "
+            "by the time you put a value here it has already passed through your context. "
+            "Prefer secrets_ref whenever the secret is already in the vault. Use "
+            "app_password only for a value the user has just typed to you, once; do not "
+            "echo it afterwards and do not pass it to any other tool.",
+        ),
         "channel_key": _p("string", "Optional explicit channel key; default email:<account>"),
         "title": _p("string", "Display title; default Email"),
     },
@@ -1569,6 +1630,25 @@ def get_all_schemas() -> Dict[str, dict]:
     return TOOL_SCHEMAS
 
 
+def _body_request_schema() -> dict:
+    from body_bridge import schema
+    return schema()
+
+
+# Schemas built when the tools are given out, for tools whose operations are found at run time.
+DYNAMIC_SCHEMAS: Dict[str, Callable[[], dict]] = {"body_request": _body_request_schema}
+
+
+def _current(name: str) -> dict:
+    provider = DYNAMIC_SCHEMAS.get(name)
+    if provider is not None:
+        try:
+            return provider()
+        except Exception:
+            pass
+    return TOOL_SCHEMAS[name]
+
+
 def get_ollama_tools(tool_names: Optional[List[str]] = None) -> List[dict]:
     """Список схем в формате Ollama tools[] для /api/chat.
 
@@ -1579,8 +1659,8 @@ def get_ollama_tools(tool_names: Optional[List[str]] = None) -> List[dict]:
         Список dict'ов для параметра tools в Ollama /api/chat
     """
     if tool_names is None:
-        return list(TOOL_SCHEMAS.values())
-    return [TOOL_SCHEMAS[name] for name in tool_names if name in TOOL_SCHEMAS]
+        return [_current(name) for name in TOOL_SCHEMAS]
+    return [_current(name) for name in tool_names if name in TOOL_SCHEMAS]
 
 
 def get_description(name: str) -> Optional[str]:

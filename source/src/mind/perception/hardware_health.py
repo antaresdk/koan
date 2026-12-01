@@ -5,7 +5,7 @@ Each probe call accepts a ``Sample`` describing the current physical reading
 of a modality (microphone RMS, camera frame variance, or an explicit
 ``unavailable`` flag) and updates the modality's tracked ``hardware_state``.
 
-State transitions emit a ``hardware_health_event`` to ``signal_window``.
+State transitions emit a ``hardware_health_event`` to ``domain_services``.
 Persistent ``enabled_but_silent`` for ``silent_alert_after_sec`` (default 60 s)
 raises an ``attention_required`` feed entry once. After ``hw_muted_after_sec``
 (default 24 h) of continuous silence a ``world_fact`` is added with
@@ -140,7 +140,7 @@ class HardwareHealthProbe:
 
     Side effects on transitions (all optional via DI):
 
-    * ``signal_window.write("hardware_health_event", …)`` on every state change;
+    * ``domain_services.apply_sensor_state(SensorState(...))`` on every state change;
     * ``push_feed_fn(...)`` once per silent episode after
       ``silent_alert_after_sec``;
     * ``add_entry("world_fact", …)`` once per silent episode after
@@ -150,7 +150,7 @@ class HardwareHealthProbe:
     def __init__(
         self,
         *,
-        signal_window,
+        domain_services,
         modalities: Optional[list[str]] = None,
         push_feed_fn: Optional[Callable[..., object]] = None,
         add_entry: Optional[Callable[..., dict]] = None,
@@ -161,7 +161,7 @@ class HardwareHealthProbe:
         silent_alert_after_sec: float = SILENT_ALERT_AFTER_SEC,
         hw_muted_after_sec: float = HW_MUTED_AFTER_SEC,
     ) -> None:
-        self._sw = signal_window
+        self._services = domain_services
         self._push_feed_fn = push_feed_fn
         self._add_entry = add_entry
         self._source_device_id = source_device_id
@@ -279,26 +279,18 @@ class HardwareHealthProbe:
         to_state: ModalityState,
         error: Optional[str] = None,
     ) -> Optional[str]:
-        if self._sw is None:
-            return None
-        payload = {
-            "modality": modality,
-            "from_state": from_state,
-            "to_state": to_state,
-        }
-        if error:
-            payload["error"] = error
-        try:
-            ev = self._sw.write(
-                kind="hardware_health_event",
-                ts=ts,
-                source_device_id=self._source_device_id,
-                payload=payload,
-                provenance={"source": "hardware_health_probe"},
-            )
-            return getattr(ev, "signal_id", None)
-        except Exception:
-            return None
+        if self._services is None:
+            raise RuntimeError("sensor state delivery unavailable")
+        from domain_services import DeliveryMeta, SensorState
+        state = {STATE_HEALTHY: "healthy", STATE_SILENT: "degraded",
+            STATE_UNAVAILABLE: "unavailable", STATE_DISABLED: "unknown"}[to_state]
+        message_id = f"health:{self._source_device_id}:{modality}:{ts}"
+        ack = self._services.apply_sensor_state(SensorState(
+            DeliveryMeta(message_id, self._source_device_id, ts, ts),
+            modality, state, "capture_error" if error else state, ts + 60))
+        if ack.status not in {"accepted", "duplicate"}:
+            raise RuntimeError(f"sensor state {ack.status}")
+        return message_id
 
     def _push_attention_required(self, *, modality: str, ts: float) -> None:
         if self._push_feed_fn is None:

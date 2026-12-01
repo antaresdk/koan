@@ -5,14 +5,24 @@
 let _streamingState = null;
 let _pendingPoll = null;
 
-function send() {
+function send(fromComposer = false) {
   const input = document.getElementById('input');
   const text = input.value.trim();
-  if (typeof _activeChannelKey !== 'undefined' && _activeChannelKey && _activeChannelCanSend) {
-    if (!text) return;
+  if (typeof _activeChannelKey !== 'undefined' && _activeChannelKey) {
+    if (!_activeChannelCanSend || !text) return;
     input.value = '';
     autoResize(input);
     _channelSend(_activeChannelKey, text);
+    return;
+  }
+  if (fromComposer && streaming && text && _streamingState?.pendingAsk) {
+    const pending = _streamingState.pendingAsk;
+    respondAskUser(pending.requestId, text).then(ok => {
+      if (ok && input.value.trim() === text) {
+        input.value = '';
+        autoResize(input);
+      }
+    });
     return;
   }
   if (streaming) {
@@ -54,16 +64,38 @@ async function _channelSend(channelKey, text) {
   }
 }
 
-function stopStreaming() {
-  if (abortCtrl) {
-    abortCtrl.abort();
-    abortCtrl = null;
+async function stopStreaming() {
+  const controller = abortCtrl;
+  const state = _streamingState;
+  if (!controller || state?.stopping) return;
+  if (state) {
+    state.stopping = true;
+    state.pendingAsk = null;
+  }
+  abortCtrl = null;
+  controller.abort();
+  try {
+    const response = await fetch('/api/chat/control', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'interrupt' }),
+    });
+    const data = await response.json();
+    if (!response.ok || data.ok !== true) throw new Error(data.error || 'Не удалось остановить ответ на сервере');
+  } catch (error) {
+    if (state?.bodyEl?.isConnected) {
+      const note = document.createElement('div');
+      note.setAttribute('role', 'alert');
+      note.textContent = 'Ответ остановлен в интерфейсе. Остановка на сервере не подтверждена.';
+      state.bodyEl.appendChild(note);
+    }
   }
 }
 
 async function feedSend(text, ctxItems) {
   streaming = true;
   _cancelPendingPoll();
+  document.querySelectorAll('.feed-local-error').forEach(el => el.remove());
   document.querySelectorAll('.bg-done-entry, .bg-live-entry').forEach(el => el.remove());
   const sendBtn = document.getElementById('sendBtn');
   if (typeof applyComposerSendButtonState === 'function') {
@@ -142,7 +174,26 @@ async function feedSend(text, ctxItems) {
     abortCtrl = new AbortController();
     let fullText = '';
     let askLog = '';
+    let streamError = false;
     const toolCards = [];
+    const showFailure = message => {
+      userEl.classList.add('feed-local-error');
+      koanEl.classList.add('feed-local-error');
+      koanEl.classList.remove('thinking-skeleton');
+      bodyEl.innerHTML = renderStreamBody(toolCards, askLog, fullText);
+      const notice = document.createElement('div');
+      notice.setAttribute('role', 'alert');
+      notice.textContent = message;
+      bodyEl.appendChild(notice);
+      const input = document.getElementById('input');
+      if (!fullText && !toolCards.length && !input.value && !_attachedCtx.length) {
+        input.value = text;
+        _attachedCtx = [...ctxItems];
+        autoResize(input);
+        updateContextArea();
+      }
+      scrollDown();
+    };
     _streamingState = {
       get fullText() { return fullText; }, set fullText(v) { fullText = v; },
       get askLog() { return askLog; }, set askLog(v) { askLog = v; },
@@ -157,6 +208,16 @@ async function feedSend(text, ctxItems) {
         body: JSON.stringify({ message: text, context_ids: contextIds, context_texts: ctxTexts, context_images: ctxImages }),
         signal: abortCtrl.signal,
       });
+      if (!resp.ok) {
+        const error = new Error('Feed request rejected');
+        error.userMessage = resp.status === 503
+          ? 'Не удалось получить ответ: обработка сейчас недоступна.'
+          : 'Не удалось получить ответ: сервер сообщил об ошибке.';
+        throw error;
+      }
+      if (!resp.body || !resp.headers.get('content-type')?.includes('text/event-stream')) {
+        throw new Error('Unexpected feed response');
+      }
       const reader = resp.body.getReader();
       const decoder = new TextDecoder();
       let buffer = '';
@@ -203,8 +264,7 @@ async function feedSend(text, ctxItems) {
               scrollDown();
             }
             if (evt.error) {
-              fullText += '\n⚠ ' + evt.error;
-              bodyEl.innerHTML = renderMarkdown(askLog + fullText);
+              streamError = true;
             }
             if (evt.event === 'ask_user') {
               if (_firstToken) {
@@ -219,11 +279,12 @@ async function feedSend(text, ctxItems) {
               if (_askOptions && _askOptions.length) {
                 askLog += '\n' + _askOptions.map((o, i) => `${i + 1}. ${o}`).join('\n');
               }
-              const askHtml = renderAskUser(_askReqId, _askQuestion, _askOptions, _askDefault);
-              bodyEl.innerHTML = renderStreamBody(toolCards, askLog, fullText) + askHtml;
+              _streamingState.pendingAsk = { requestId: _askReqId, question: _askQuestion, options: _askOptions, defaultVal: _askDefault };
+              bodyEl.innerHTML = renderStreamBody(toolCards, askLog, fullText);
               scrollDown();
             }
             if (evt.done) {
+              _streamingState.pendingAsk = null;
               bodyEl.innerHTML = renderStreamBody(toolCards, askLog, evt.full || fullText);
               _streamDone = true;
             }
@@ -233,9 +294,11 @@ async function feedSend(text, ctxItems) {
         }
         if (_streamDone) break;
       }
-      koanEl.classList.remove('streaming');
-      document.querySelectorAll('.feed-entry[data-id="0"] .feed-check').forEach(cb => cb.disabled = false);
-      if (contextIds.length) clearFeedSelection();
+      if (!_streamDone) throw new Error('Incomplete feed response');
+      if (streamError) showFailure('Не удалось завершить ответ из-за ошибки обработки.');
+      koanEl.classList.remove('streaming', 'thinking-skeleton');
+      document.querySelectorAll('.feed-entry[data-id="0"]:not(.feed-local-error) .feed-check').forEach(cb => cb.disabled = false);
+      if (!streamError && contextIds.length) clearFeedSelection();
       setTimeout(refreshLatestFeed, 500);
     } catch (error) {
       if (error.name === 'AbortError') {
@@ -247,13 +310,11 @@ async function feedSend(text, ctxItems) {
           bodyEl.innerHTML = renderMarkdown(stoppedMarkdown);
         }
       } else {
-        const streamingCfg = _feedDisplayUiSection('streaming');
-        const errEl = document.querySelector('.feed-entry.streaming .feed-body-text');
-        if (errEl) errEl.innerHTML = renderMarkdown((streamingCfg.error_prefix || '⚠ Ошибка:') + ' ' + error.message);
+        showFailure(error.userMessage || 'Связь прервалась до завершения ответа. Проверьте состояние запроса перед повторной отправкой.');
       }
       const sEl = document.querySelector('.feed-entry.streaming');
-      if (sEl) sEl.classList.remove('streaming');
-      document.querySelectorAll('.feed-entry[data-id="0"] .feed-check').forEach(cb => cb.disabled = false);
+      if (sEl) sEl.classList.remove('streaming', 'thinking-skeleton');
+      document.querySelectorAll('.feed-entry[data-id="0"]:not(.feed-local-error) .feed-check').forEach(cb => cb.disabled = false);
       setTimeout(refreshLatestFeed, 500);
     }
   } catch (outerErr) {
@@ -285,9 +346,10 @@ async function refreshLatestFeed(retries = 0) {
     const response = await fetch('/api/feed?limit=50');
     const data = await response.json();
     const msgs = document.getElementById('messages');
-    const hasTempEntries = msgs.querySelectorAll('.feed-entry[data-id="0"]:not(.streaming):not(.pending-skeleton)').length > 0;
+    const temporary = '.feed-entry[data-id="0"]:not(.streaming):not(.pending-skeleton):not(.feed-local-error)';
+    const hasTempEntries = msgs.querySelectorAll(temporary).length > 0;
 
-    msgs.querySelectorAll('.feed-entry[data-id="0"]:not(.streaming):not(.pending-skeleton)').forEach(el => el.remove());
+    msgs.querySelectorAll(temporary).forEach(el => el.remove());
     for (const item of data.items) {
       const existing = msgs.querySelector(`.feed-entry[data-id="${item.id}"]`);
       if (existing) {

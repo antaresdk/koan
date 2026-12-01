@@ -35,12 +35,21 @@ Capacity per-key:
   (помогает ловить ошибки в worker'ах).
 - Lock на словаре семафоров — only когда создаём новый ключ; acquire
   идёт уже без него (блокировка только в семафоре).
+
+С корнем данных каждый слот также захватывает блокировку ОС. Её разделяют
+контуры и процесс постоянной сборки графа. ОС снимает блокировку при закрытии
+дескриптора, в том числе при завершении процесса.
 """
 from __future__ import annotations
 
+import errno
+import hashlib
+import os
+from pathlib import Path
 import threading
+import time
 from contextlib import contextmanager
-from typing import Dict, Iterator, Mapping, Optional
+from typing import BinaryIO, Dict, Iterator, Mapping, Optional
 
 
 class ModelGate:
@@ -51,6 +60,7 @@ class ModelGate:
         *,
         default_capacity: int = 1,
         capacity_overrides: Optional[Mapping[str, int]] = None,
+        lock_root: Optional[os.PathLike | str] = None,
     ) -> None:
         if default_capacity < 1:
             raise ValueError(
@@ -65,6 +75,8 @@ class ModelGate:
                 )
         self._sems: Dict[str, threading.BoundedSemaphore] = {}
         self._lock = threading.Lock()
+        self._lock_root = Path(lock_root).resolve() / '_activity' / 'model-gate' if lock_root else None
+        self._handles: Dict[str, list[BinaryIO]] = {}
 
     # ── public API ────────────────────────────────────────────────
 
@@ -81,10 +93,22 @@ class ModelGate:
         if not key:
             return True
         sem = self._get_or_create(key)
-        if timeout is None:
-            sem.acquire()
+        deadline = None if timeout is None else time.monotonic() + timeout
+        if not sem.acquire(timeout=timeout):
+            return False
+        if self._lock_root is None:
             return True
-        return sem.acquire(timeout=timeout)
+        try:
+            handle = self._acquire_file(key, deadline)
+        except BaseException:
+            sem.release()
+            raise
+        if handle is None:
+            sem.release()
+            return False
+        with self._lock:
+            self._handles.setdefault(key, []).append(handle)
+        return True
 
     def release(self, key: Optional[str]) -> None:
         """Освободить слот. Пустой/None ключ — no-op."""
@@ -92,8 +116,16 @@ class ModelGate:
             return
         with self._lock:
             sem = self._sems.get(key)
+            handles = self._handles.get(key)
+            handle = handles.pop() if handles else None
         if sem is not None:
-            sem.release()
+            if self._lock_root is not None and handle is None:
+                raise ValueError("No acquired model slot")
+            try:
+                if handle is not None:
+                    handle.close()
+            finally:
+                sem.release()
 
     @contextmanager
     def guard(self, key: Optional[str]) -> Iterator[None]:
@@ -106,6 +138,16 @@ class ModelGate:
             yield
         finally:
             if acquired and key:
+                self.release(key)
+
+    @contextmanager
+    def try_guard(self, key: Optional[str]) -> Iterator[bool]:
+        """Try one acquisition without waiting for an occupied model."""
+        acquired = self.acquire(key, timeout=0)
+        try:
+            yield acquired
+        finally:
+            if acquired:
                 self.release(key)
 
     # ── observability ─────────────────────────────────────────────
@@ -124,6 +166,41 @@ class ModelGate:
                 sem = threading.BoundedSemaphore(self.capacity(key))
                 self._sems[key] = sem
             return sem
+
+    def _acquire_file(self, key: str, deadline: Optional[float]) -> Optional[BinaryIO]:
+        folder = self._lock_root
+        assert folder is not None
+        folder.mkdir(parents=True, exist_ok=True)
+        name = hashlib.sha256(key.encode("utf-8")).hexdigest()
+        while True:
+            for number in range(self.capacity(key)):
+                handle = _try_lock(folder / f"{name}.{number}.lock")
+                if handle is not None:
+                    return handle
+            # File slots can be released by another process. Block only
+            # callers which requested a wait; graph work uses try_guard.
+            remaining = None if deadline is None else deadline - time.monotonic()
+            if remaining is not None and remaining <= 0:
+                return None
+            time.sleep(.05 if remaining is None else min(.05, remaining))
+
+
+def _try_lock(path: Path) -> Optional[BinaryIO]:
+    handle = path.open("a+b")
+    try:
+        if os.name == "nt":
+            import msvcrt
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BaseException as error:
+        handle.close()
+        if isinstance(error, OSError) and error.errno in (errno.EACCES, errno.EAGAIN):
+            return None
+        raise
+    return handle
 
 
 # ── helpers ───────────────────────────────────────────────────────

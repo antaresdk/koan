@@ -10,6 +10,20 @@ from ui_registry import get_ui_manifest, validate_ui_client
 from ugvl.person_metrics import person_metrics_snapshot
 
 
+def _is_graph_capture(path, server_root):
+    """Keep raw and processed Eyes captures off the generic image route."""
+    parts = tuple(part.casefold() for part in path.parts)
+    for index in range(len(parts)):
+        if parts[index:index + 3] == ('instruments', 'eyes', 'captures') or \
+                parts[index:index + 4] == ('instruments', 'eyes', 'processed', 'captures'):
+            return True
+    if not isinstance(server_root, (str, Path)):
+        return False
+    eyes = Path(server_root) / 'instruments' / 'eyes'
+    return any(path.is_relative_to(directory.resolve()) for directory in
+               (eyes / 'captures', eyes / 'processed' / 'captures'))
+
+
 class MonitoringHandlersMixin:
     """Handlers for UI manifest, status/debug, files/screenshots, and vector/RAG."""
 
@@ -64,6 +78,33 @@ class MonitoringHandlersMixin:
         except Exception as e:
             self._json({"error": str(e)}, status=500)
 
+    def _credentials_key_status(self) -> dict:
+        """
+        Состояние ключа хранилища паролей для сайдбара (T-1404, решение Q-033б).
+
+        Отдаётся в КАЖДОМ ответе /api/status — бейдж деградации в GUI постоянный,
+        а не однократная строка в логе. Если хранилище недоступно как объект,
+        честно говорим `backend: unknown` вместо тишины.
+        """
+        store = getattr(self.mind, "credential_store", None)
+        if store is None:
+            store = getattr(getattr(self.mind, "tools", None), "credential_store", None)
+        getter = getattr(store, "key_backend_status", None)
+        if not callable(getter):
+            return {"backend": "unknown", "degraded": False, "badge": None}
+        try:
+            status = getter()
+        except Exception as exc:
+            return {
+                "backend": "unknown",
+                "degraded": False,
+                "badge": None,
+                "error": str(exc),
+            }
+        return status if isinstance(status, dict) else {
+            "backend": "unknown", "degraded": False, "badge": None,
+        }
+
     def _h_status(self):
         alive = self.mind.is_alive()
         r = self.mind.tools.reflections
@@ -102,6 +143,37 @@ class MonitoringHandlersMixin:
             "reviews": rm_status,
             "response_language": self.mind.config.get("response_language", "Russian"),
             "ui_language": resolve_ui_language(self.mind.config),
+            "credentials_key": self._credentials_key_status(),
+        })
+
+    def _h_runtime_health(self):
+        """Process/runtime supervisor snapshot (main-thread health monitor)."""
+        try:
+            from runtime_health import get_process_stats
+        except Exception as exc:
+            self._json({"error": str(exc)}, 500)
+            return
+        monitor = getattr(self.server, "runtime_health_monitor", None)
+        report = monitor.last_report if monitor is not None else {}
+        executor = getattr(self.server, "executor", None)
+        refl = getattr(self.mind.tools, "reflections", None)
+        self._json({
+            "stats": get_process_stats(),
+            "monitor": report,
+            "threads": {
+                "reflections_alive": bool(
+                    refl and getattr(refl, "_thread", None)
+                    and refl._thread.is_alive()
+                ),
+                "watchdog_alive": bool(
+                    refl and getattr(refl, "_watchdog_thread", None)
+                    and refl._watchdog_thread.is_alive()
+                ),
+                "executor_alive": bool(executor and executor.is_running),
+            },
+            "http_thread_spawn_errors": int(
+                getattr(self.server, "thread_spawn_errors", 0) or 0,
+            ),
         })
 
     def _h_last_prompt(self):
@@ -427,12 +499,18 @@ class MonitoringHandlersMixin:
                     self.send_error(404)
                     return
 
+            resolved = full_path.resolve()
+            server_root = getattr(getattr(self, 'server', None), 'resource_graph_root', None)
+            if _is_graph_capture(full_path, server_root) or _is_graph_capture(resolved, server_root):
+                self.send_error(403)
+                return
+
             ctype_map = {
                 ".png": "image/png", ".jpg": "image/jpeg",
                 ".jpeg": "image/jpeg", ".webp": "image/webp"
             }
             ctype = ctype_map.get(ext, "image/png")
-            data = full_path.read_bytes()
+            data = resolved.read_bytes()
             self.send_response(200)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(data)))

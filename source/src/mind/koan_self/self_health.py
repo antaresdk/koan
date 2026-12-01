@@ -3,7 +3,7 @@
 Принимает SelfHealthSample из подсистем (vector_store, agent_executor,
 prediction, perception) и:
 
-1. Пишет события `self_health_signal` в существующий signal_window.
+1. Сохраняет готовые диагностические выводы.
 2. Накапливает «red minutes» в персистентный JSON-журнал
    ``<data_root>/_health/red_minutes.json`` (по дням).
 3. Отдаёт метрику ``self_health_red_minutes_per_day`` для dashboard
@@ -37,7 +37,6 @@ class SelfHealthProcessor:
     Использование:
         proc = SelfHealthProcessor(
             data_root=Path("build/data"),
-            signal_window_writer=signal_window.write,
         )
         proc.record(SelfHealthSample(
             ts=time.time(),
@@ -52,13 +51,12 @@ class SelfHealthProcessor:
     def __init__(
         self,
         data_root: str | Path,
-        signal_window_writer: Optional[Callable[..., Any]] = None,
+
         *,
         device_id: str = "self",
     ) -> None:
         self._root = Path(data_root) / _HEALTH_DIRNAME
         self._path = self._root / _RED_MINUTES_FILENAME
-        self._signal_writer = signal_window_writer
         self._device_id = device_id
         self._lock = threading.RLock()
         # In-memory: {date_iso: {"red_minutes": float, "last_red_ts": float}}
@@ -98,20 +96,6 @@ class SelfHealthProcessor:
     def record(self, sample: SelfHealthSample) -> None:
         """Принять один self-health сэмпл."""
         with self._lock:
-            # 1) signal_window — горячий поток
-            if self._signal_writer is not None:
-                payload = asdict(sample)
-                try:
-                    self._signal_writer(
-                        kind=_SIGNAL_KIND,
-                        ts=sample.ts,
-                        source_device_id=self._device_id,
-                        payload=payload,
-                    )
-                except TypeError:
-                    # Fallback: простой dict-writer (для тестов/mocks).
-                    self._signal_writer(payload)
-
             # 2) красная зона — копим минуты
             if sample.level == "red":
                 data = dict(self._load())

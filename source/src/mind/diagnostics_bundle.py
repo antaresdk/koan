@@ -81,12 +81,12 @@ def redact_diagnostics_text(value: str) -> str:
     text = re.sub(r"@[A-Za-z0-9_]{4,}", "@[handle]", text)
     text = re.sub(r"\+?\d[\d\s().-]{7,}\d", "[phone]", text)
     text = re.sub(
-        r'(?i)("(?:api[_-]?key|api[_-]?hash|password|passwd|secret|token|access[_-]?token|refresh[_-]?token|jwt|authorization)"\s*:\s*")[^"]*(")',
+        r'(?i)("(?:[\w-]*api[_-]?key|api[_-]?hash|password|passwd|secret|token|access[_-]?token|refresh[_-]?token|jwt|authorization)"\s*:\s*")[^"]*(")',
         r"\1<redacted>\2",
         text,
     )
     text = re.sub(
-        r"(?i)\b(api[_-]?key|api[_-]?hash|password|passwd|secret|token|access[_-]?token|refresh[_-]?token|jwt|authorization)\b\s*[:=]\s*[^\s,;\]}]+",
+        r"(?i)\b([\w-]*api[_-]?key|api[_-]?hash|password|passwd|secret|token|access[_-]?token|refresh[_-]?token|jwt|authorization)\b\s*[:=]\s*[^\s,;\]}]+",
         lambda match: f"{match.group(1)}=<redacted>",
         text,
     )
@@ -209,7 +209,10 @@ def _find_reality_map(repo_root: Path | None) -> Path | None:
         if root in seen:
             continue
         seen.add(root)
-        for relative in (Path("compass/reality-map.md"), Path("atlas/01-system/reality-map.md")):
+        # Канон уехал в зонтик (Q-005): reality-map ищется на уровень выше репозитория.
+        # Старые пути оставлены, чтобы архив собирался и на прежних раскладках.
+        for relative in (Path("../docs/reality-map.md"), Path("compass/reality-map.md"),
+                         Path("atlas/01-system/reality-map.md")):
             candidate = root / relative
             if candidate.is_file():
                 return candidate

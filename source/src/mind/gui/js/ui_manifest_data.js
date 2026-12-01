@@ -108,6 +108,76 @@ window.__koanUiManifestData = {
         ],
         "controls_target_id": "chatOverlayControls"
       },
+      "shell": {
+        "answering": "Koan отвечает",
+        "body_services": {
+          "assembly": "Сборка графа",
+          "assembly_pass": "идёт проход",
+          "assembly_start": "Включить сборку графа ресурсов",
+          "assembly_status": {
+            "busy": "сборка уже идёт",
+            "cloud_consent_required": "нет согласия на облако",
+            "graph_assembly_busy": "другой процесс обрабатывает граф",
+            "graph_model_changed": "назначение модели изменилось",
+            "graph_requires_ollama": "для автоматической сборки нужен профиль Ollama",
+            "interrupted": "прервана",
+            "koan_busy": "Koan занят",
+            "local_identity_unavailable": "не удалось подтвердить идентичность локальной модели",
+            "local_no_vision": "у модели нет vision",
+            "local_not_loaded": "модель не загружается или Ollama не отвечает",
+            "local_profile_invalid": "параметры локального профиля некорректны",
+            "model_unavailable": "модель не отвечает на запрос распознавания",
+            "no_captures": "нет записей глаз",
+            "no_model": "нет модели графа",
+            "probe_required": "модель не прошла пробу",
+            "waiting": "ожидает"
+          },
+          "assembly_stop": "Выключить сборку графа ресурсов",
+          "error": "Не удалось переключить сервис. Подробности — в подсказке кнопки.",
+          "eyes": "Глаза",
+          "eyes_start": "Включить запись глаз",
+          "eyes_starting": "Глаза включаются…",
+          "eyes_stop": "Выключить запись глаз",
+          "eyes_stopping": "Глаза выключаются…",
+          "label": "Сервисы тела"
+        },
+        "developer": "Режим разработчика",
+        "developer_error": "Не удалось изменить режим разработчика. Повторите попытку.",
+        "tool_card": {
+          "args": "Аргументы",
+          "calls": "Вызовы",
+          "calls_value": "{count}, последний — {last}",
+          "close": "Закрыть",
+          "code": "Код",
+          "error": "Не удалось открыть карточку инструмента.",
+          "file": "Файл",
+          "layer": "Слой",
+          "layers": {
+            "base": "базовый",
+            "builtin": "встроенный в Koan",
+            "created": "создан Koan — ребилд его сотрёт",
+            "extension": "расширение"
+          },
+          "never_called": "ещё не вызывался",
+          "no_args": "Без аргументов",
+          "open": "Открыть карточку инструмента",
+          "promote": "Сделать базовым",
+          "promote_intro": "Этот плагин создал сам Koan. Если он прижился, сделайте его базовым: файл ляжет в папку проекта и войдёт в следующую сборку; коммит git делаете вы. Иначе ребилд его сотрёт.",
+          "promoted": "Плагин в проекте и станет базовым со следующей сборки",
+          "reasons": {
+            "created_changed": "Файлы плагина изменились, пока карточка была открыта. Откройте её снова.",
+            "exists_in_project": "Плагин с этим именем уже есть в проекте: он станет базовым со следующей сборки.",
+            "not_created": "Этого созданного плагина больше нет.",
+            "project_unknown": "Сборка не знает папку проекта. Пересоберите Koan."
+          }
+        },
+        "workspace_label": "Рабочая область",
+        "workspace_tabs": {
+          "channels": "Каналы",
+          "chat": "Чат",
+          "resource-graph": "Граф ресурсов"
+        }
+      },
       "sidebar_overlay": {
         "action": "toggleMobileSidebar",
         "class": "sidebar-overlay",
@@ -125,23 +195,39 @@ window.__koanUiManifestData = {
         "title": "Показать или скрыть боковую панель"
       },
       "status_indicator": {
-        "class": "status-indicator",
+        "class": "status-indicator chip-status connecting",
         "dot_class": "status-dot-inner",
+        "icons": {
+          "connected": "<circle cx=\"6\" cy=\"6\" r=\"5.25\"/><path d=\"M3.6 6.1 5.3 7.7 8.4 4.5\"/>",
+          "connecting": "<path d=\"M6 .75A5.25 5.25 0 1 1 .75 6\"/>",
+          "disconnected": "<circle cx=\"6\" cy=\"6\" r=\"5.25\" stroke-dasharray=\"2.2 2\"/>"
+        },
         "id": "statusDot",
-        "label": "online",
+        "label": "Проверяю связь с Koan",
         "label_class": "status-label",
         "label_id": "statusLabel",
         "target_id": "headerStatusHost",
-        "title": "Сознание активно"
+        "texts": {
+          "checking": "Проверяю связь с Koan",
+          "connected": "Koan на связи",
+          "disconnected": "Нет связи с Koan",
+          "reconnecting": "Нет связи с Koan — переподключаюсь…",
+          "responding": "Koan на связи · модель отвечает",
+          "stopped": "Koan на связи · обработка остановлена"
+        },
+        "title": "Проверяю связь с Koan"
       },
       "toasts": {
         "close_icon": "✕",
+        "close_label": "Закрыть уведомление",
         "default_level": "info",
+        "error_details_label": "Подробности",
+        "error_title": "Не удалось выполнить действие",
         "icons": {
-          "error": "❌",
-          "info": "ℹ️",
-          "success": "✅",
-          "warning": "⚠️"
+          "error": "mark-diamond",
+          "info": "mark-circle",
+          "success": "mark-dot",
+          "warning": "mark-diamond"
         },
         "target_id": "toasts",
         "timeout_ms": 6000
@@ -167,43 +253,43 @@ window.__koanUiManifestData = {
       {
         "contexts": {
           "entity": {
-            "icon": "📦"
+            "icon": "mark-square"
           },
           "feed": {
-            "icon": "↩"
+            "icon": "mark-line"
           },
           "file": {
-            "icon": "📄"
+            "icon": "mark-square"
           },
           "image": {
-            "icon": "🖼️"
+            "icon": "mark-square"
           },
           "reflection": {
-            "icon": "💭"
+            "icon": "mark-circle"
           },
           "request": {
-            "icon": "❓"
+            "icon": "mark-diamond"
           },
           "resource": {
-            "icon": "🌐"
+            "icon": "mark-circle"
           },
           "review": {
-            "icon": "🔍"
+            "icon": "mark-circle"
           },
           "screenshot": {
-            "icon": "📸"
+            "icon": "mark-square"
           },
           "skill": {
-            "icon": "🧠"
+            "icon": "mark-circle"
           },
           "task": {
-            "icon": "📋"
+            "icon": "mark-square"
           },
           "text": {
-            "icon": "📝"
+            "icon": "mark-square"
           },
           "url": {
-            "icon": "🔗"
+            "icon": "mark-line"
           }
         },
         "slot": "feed_enums",
@@ -227,223 +313,223 @@ window.__koanUiManifestData = {
         "type": "enum_catalog",
         "types": {
           "audit_done": {
-            "icon": "🔍",
+            "icon": "mark-circle",
             "label": "Аудит"
           },
           "audit_live": {
-            "icon": "🔍",
+            "icon": "mark-circle",
             "label": "Аудит..."
           },
           "channel_message": {
-            "icon": "💬",
+            "icon": "mark-circle",
             "label": "Сообщение"
           },
           "command_result": {
-            "icon": "📋",
+            "icon": "mark-square",
             "label": "Результат"
           },
           "context_process_done": {
-            "icon": "📝",
+            "icon": "mark-square",
             "label": "Контексты"
           },
           "context_process_live": {
-            "icon": "📝",
+            "icon": "mark-square",
             "label": "Контексты..."
           },
           "default": {
-            "icon": "📌",
+            "icon": "mark-dot",
             "label": "Событие"
           },
           "digest_done": {
-            "icon": "📋",
+            "icon": "mark-square",
             "label": "Дайджест"
           },
           "digest_live": {
-            "icon": "📋",
+            "icon": "mark-square",
             "label": "Дайджест..."
           },
           "housekeep": {
-            "icon": "🧹",
+            "icon": "mark-settings",
             "label": "Уборка"
           },
           "housekeep_live": {
-            "icon": "🧹",
+            "icon": "mark-settings",
             "label": "Уборка..."
           },
           "insight_saved": {
-            "icon": "💡",
+            "icon": "mark-diamond",
             "label": "Инсайт"
           },
           "koan_response": {
-            "icon": "🧠",
+            "icon": "mark-circle",
             "label": "Koan"
           },
           "learn_done": {
-            "icon": "📚",
+            "icon": "mark-square",
             "label": "Обучение"
           },
           "learn_fail": {
-            "icon": "📚",
+            "icon": "mark-square",
             "label": "Ошибка обучения"
           },
           "learn_live": {
-            "icon": "📚",
+            "icon": "mark-square",
             "label": "Обучение..."
           },
           "learn_start": {
-            "icon": "📚",
+            "icon": "mark-square",
             "label": "Обучение..."
           },
           "monitor_live": {
-            "icon": "📡",
+            "icon": "mark-device",
             "label": "Мониторинг..."
           },
           "plan_generated": {
-            "icon": "🗺️",
+            "icon": "mark-square",
             "label": "План"
           },
           "plan_review": {
-            "icon": "📋",
+            "icon": "mark-square",
             "label": "Ревью плана"
           },
           "rebalance_done": {
-            "icon": "⚖️",
+            "icon": "mark-diamond",
             "label": "Ребаланс"
           },
           "rebalance_live": {
-            "icon": "⚖️",
+            "icon": "mark-diamond",
             "label": "Ребаланс..."
           },
           "reflection": {
-            "icon": "💭",
+            "icon": "mark-circle",
             "label": "Размышление"
           },
           "reflection_approved": {
-            "icon": "✅",
+            "icon": "mark-dot",
             "label": "Одобрено"
           },
           "reflection_live": {
-            "icon": "💭",
+            "icon": "mark-circle",
             "label": "Размышляет..."
           },
           "reflection_rejected": {
-            "icon": "❌",
+            "icon": "mark-diamond",
             "label": "Отклонено"
           },
           "research_started": {
-            "icon": "🧭",
+            "icon": "mark-diamond",
             "label": "Исследование..."
           },
           "resource_check": {
-            "icon": "🌐",
+            "icon": "mark-circle",
             "label": "Проверка"
           },
           "resource_connect": {
-            "icon": "🔓",
+            "icon": "mark-device",
             "label": "Подключение"
           },
           "resource_login_failed": {
-            "icon": "❌",
+            "icon": "mark-diamond",
             "label": "Ошибка входа"
           },
           "resource_login_notify": {
-            "icon": "🔔",
+            "icon": "mark-dot",
             "label": "Уведомление"
           },
           "resource_login_step": {
-            "icon": "🤖",
+            "icon": "mark-settings",
             "label": "Вход"
           },
           "review_created": {
-            "icon": "🔍",
+            "icon": "mark-circle",
             "label": "Ревью"
           },
           "review_done": {
-            "icon": "🔍",
+            "icon": "mark-circle",
             "label": "Ревью"
           },
           "review_live": {
-            "icon": "🔍",
+            "icon": "mark-circle",
             "label": "Ревью..."
           },
           "screenshot": {
-            "icon": "📸",
+            "icon": "mark-square",
             "label": "Скриншот"
           },
           "self_review_done": {
-            "icon": "🔎",
+            "icon": "mark-circle",
             "label": "Самообзор"
           },
           "self_review_live": {
-            "icon": "🔎",
+            "icon": "mark-circle",
             "label": "Самообзор..."
           },
           "skill_learned": {
-            "icon": "🧠",
+            "icon": "mark-circle",
             "label": "Новый скилл"
           },
           "strategy_live": {
-            "icon": "🎯",
+            "icon": "mark-diamond",
             "label": "Стратегия..."
           },
           "strategy_started": {
-            "icon": "🧠",
+            "icon": "mark-circle",
             "label": "Стратегия..."
           },
           "system": {
-            "icon": "⚙️",
+            "icon": "mark-settings",
             "label": "Система"
           },
           "task_aborted": {
-            "icon": "🚫",
+            "icon": "mark-line",
             "label": "Прервана"
           },
           "task_created": {
-            "icon": "📋",
+            "icon": "mark-square",
             "label": "Новая задача"
           },
           "task_deleted": {
-            "icon": "🗑️",
+            "icon": "mark-line",
             "label": "Удалено"
           },
           "task_discovery_done": {
-            "icon": "🔭",
+            "icon": "mark-diamond",
             "label": "Разведка"
           },
           "task_done": {
-            "icon": "✅",
+            "icon": "mark-dot",
             "label": "Выполнено"
           },
           "task_failed": {
-            "icon": "❌",
+            "icon": "mark-diamond",
             "label": "Ошибка"
           },
           "task_paused": {
-            "icon": "⏸️",
+            "icon": "mark-line",
             "label": "Ожидание"
           },
           "task_reviewing": {
-            "icon": "🔍",
+            "icon": "mark-circle",
             "label": "На ревью"
           },
           "task_started": {
-            "icon": "📋",
+            "icon": "mark-square",
             "label": "Задача"
           },
           "user_answer": {
-            "icon": "💬",
+            "icon": "mark-circle",
             "label": "Ответ"
           },
           "user_message": {
-            "icon": "👤",
+            "icon": "mark-person",
             "label": "Вы"
           },
           "user_request": {
-            "icon": "❓",
+            "icon": "mark-diamond",
             "label": "Вопрос"
           },
           "user_task_created": {
-            "icon": "📋",
+            "icon": "mark-square",
             "label": "Задача (user)"
           }
         }
@@ -493,11 +579,19 @@ window.__koanUiManifestData = {
         "pair_states": {
           "paired": {
             "badge_class": "done",
-            "label": "paired"
+            "label": "paired",
+            "label_i18n": {
+              "en": "Paired",
+              "ru": "Сопряжено"
+            }
           },
           "unpaired": {
             "badge_class": "pending",
-            "label": "unpaired"
+            "label": "unpaired",
+            "label_i18n": {
+              "en": "Not paired",
+              "ru": "Не сопряжено"
+            }
           }
         },
         "priorities": {
@@ -747,6 +841,17 @@ window.__koanUiManifestData = {
           {
             "label": "Размышления",
             "value_id": "statReflect"
+          },
+          {
+            "initially_hidden": true,
+            "label": "Ключ паролей",
+            "label_i18n": {
+              "en": "Credentials key",
+              "ru": "Ключ паролей"
+            },
+            "row_id": "statCredKeyRow",
+            "value_class": "warn",
+            "value_id": "statCredKey"
           }
         ],
         "token_items": [
@@ -772,6 +877,100 @@ window.__koanUiManifestData = {
           }
         ],
         "type": "stats_panel"
+      },
+      {
+        "dense": "Плотно",
+        "expanded": "Развёрнуто",
+        "slot": "feed_header",
+        "title": "Всё подряд",
+        "type": "feed_header"
+      },
+      {
+        "forget_channel": {
+          "button_label": "Забыть",
+          "confirm_label": "Забыть",
+          "message": "Забыть канал «{channel_key}»? Будут удалены запись канала, его сообщения и вложенные каналы с их сообщениями.",
+          "success_message": "Канал «{channel_key}» забыт",
+          "title": "Забыть канал"
+        },
+        "forget_person": {
+          "button_label": "Забыть",
+          "confirm_label": "Забыть",
+          "message": "Забыть человека «{name}»? Будут удалены профиль, идентификаторы, связи, связанные факты и личные записи; сведения о нём в наблюдениях будут очищены.",
+          "success_message": "Человек «{name}» забыт",
+          "title": "Забыть человека"
+        },
+        "labels": {
+          "activities": "Занятия",
+          "areas": "Сферы жизни",
+          "blacklisted": "Разговор исключён из обработки",
+          "boundary": "Границы записи",
+          "channels": "Каналы",
+          "data_root": "Папка данных",
+          "deletion_title": "Управление сохранёнными данными",
+          "details": "Технические сведения",
+          "diagnostics": "Диагностика",
+          "episodes": "Эпизоды",
+          "export": "Подготовить диагностику",
+          "feedback": "Отзывы о бете",
+          "local_storage": "Хранение разговоров на компьютере",
+          "local_title": "Что лежит на компьютере",
+          "model_title": "Что доступно моделям",
+          "no": "нет",
+          "no_channels": "Сохранённых каналов пока нет.",
+          "no_contours": "Сведения о доступе моделей не получены.",
+          "no_people": "Сохранённых людей пока нет.",
+          "off": "выключено",
+          "on": "включено",
+          "people": "Люди",
+          "predictions": "Прогнозы",
+          "reads": "Читает",
+          "redaction_title": "Диагностика для разработчиков",
+          "reflections": "Размышления",
+          "relay_title": "Передача через сервер",
+          "scope": "Назначение",
+          "stores": "Папки хранилищ",
+          "strong": "Усиленная модель",
+          "tools": "Разрешённые инструменты",
+          "unknown": "нет сведений",
+          "unnamed_channel": "Канал без названия",
+          "unnamed_person": "Человек без имени",
+          "used": "Обращения за последние сутки",
+          "writes": "Записывает",
+          "yes": "да"
+        },
+        "native_text": {
+          "Cannot send directly to user channels; writes stay in bounded background stores.": "Прямая отправка в пользовательские каналы запрещена. Записи остаются в ограниченных фоновых хранилищах.",
+          "Diagnostics bundles are expected to fail if post-build redaction finds phone, handle, or email regex hits.": "Проверка собранной диагностики должна отклонить пакет, если найдены телефон, имя пользователя или электронная почта.",
+          "No chat transcript sync by default; relay-facing beta feedback stays allowlisted.": "По умолчанию история чата не синхронизируется. Для отзывов через сервер разрешён только определённый состав данных.",
+          "No direct raw PII export; visible output stays in chat and inbox surfaces.": "Прямой экспорт исходных личных данных запрещён. Видимый результат остаётся в чате и входящих.",
+          "Person graph keeps opaque pii_ref and HMAC references instead of raw PII in entities.": "Вместо исходных личных данных граф людей хранит непрозрачные ссылки pii_ref и HMAC.",
+          "Raw data/_pii is excluded from diagnostics exports.": "Исходные личные данные из data/_pii исключены из экспорта диагностики.",
+          "Raw entity store dumps and relay tokens are excluded from diagnostics exports.": "Полные выгрузки хранилища сущностей и токены сервера исключены из экспорта диагностики.",
+          "attribution packets, recent evidence, background task context": "Пакеты атрибуции, недавние наблюдения и контекст фоновой задачи",
+          "background attribution packets, episode links, follow-up candidates": "Фоновые пакеты атрибуции, связи эпизодов и предложения дальнейших действий",
+          "beta_feedback only, opt-in": "Только отзывы о бете, по явному согласию",
+          "conscious": "Сознание",
+          "subconscious": "Подсознание",
+          "user-turn prompt packets, person context, recent evidence": "Пакеты текущего запроса, контекст человека и недавние наблюдения",
+          "user-visible answers, drafts, approval packets only": "Только видимые ответы, черновики и запросы подтверждения"
+        },
+        "page": {
+          "chip_label": "приватность",
+          "close_label": "Назад",
+          "title": "Данные и приватность",
+          "unavailable": "Не удалось загрузить сведения о приватности"
+        },
+        "revoke_channel": {
+          "button_label": "Отозвать",
+          "confirm_label": "Отозвать",
+          "message": "Отозвать канал «{channel_key}»? Адаптер канала будет отключён; запись канала, его сообщения и вложенные каналы будут удалены.",
+          "partial_error": "Отзыв канала выполнен не полностью. Не удалось подтвердить удаление его данных.",
+          "success_message": "Канал «{channel_key}» отозван",
+          "title": "Отозвать канал"
+        },
+        "slot": "privacy_actions",
+        "type": "privacy_actions"
       },
       {
         "collapse": {
@@ -934,8 +1133,8 @@ window.__koanUiManifestData = {
       {
         "common": {
           "action_icons": {
-            "delete": "✕",
-            "edit": "✎"
+            "delete": "×",
+            "edit": "Изменить"
           },
           "add_model_title": "Добавить модель",
           "add_selected": "Добавить выбранные",
@@ -948,7 +1147,7 @@ window.__koanUiManifestData = {
           "check": "Проверить",
           "check_loading": "Проверка...",
           "clear_all_title": "Снять все",
-          "clear_all_visible": "✕",
+          "clear_all_visible": "×",
           "control_icons": {
             "section_expand": "▾"
           },
@@ -960,10 +1159,10 @@ window.__koanUiManifestData = {
           "edit_pool_title": "Редактировать пул",
           "empty_pool_selection": "Выберите минимум 2 модели из списка",
           "empty_queue": "Очередь пуста",
-          "free_badge": "FREE",
+          "free_badge": "Бесплатно",
           "load_all": "Загрузить все",
           "load_all_loading": "...",
-          "new_badge": "NEW",
+          "new_badge": "Новая",
           "no_results": "Ничего не найдено",
           "refresh_title": "Обновить",
           "remove_title": "Убрать",
@@ -971,19 +1170,19 @@ window.__koanUiManifestData = {
           "search_placeholder": "Поиск модели...",
           "seconds_short": "s",
           "select_all_title": "Выбрать все видимые",
-          "select_all_visible": "✓ Все",
+          "select_all_visible": " Все",
           "update_list": "Обновить список",
           "update_list_loading": "Обновление..."
         },
         "confirmations": {
           "switch_generic": "{warning}\n\nТекущая: {current}\nНовая: {target}",
-          "switch_paid": "⚠️ {warning}\n\nТекущая: {current}\nНовая: {target}\n\nПлатная модель будет использоваться для ВСЕХ режимов.\nПродолжить?"
+          "switch_paid": "{warning}\n\nТекущая: {current}\nНовая: {target}\n\nПлатная модель будет использоваться для ВСЕХ режимов.\nПродолжить?"
         },
         "copilot": {
-          "all_to_copilot": "🤖 Все режимы + чат → Copilot",
+          "all_to_copilot": "Все режимы + чат → Copilot",
           "mode_off": "OFF",
-          "mode_on": "🤖 ON",
-          "queue_header": "📋 В очереди: {count}"
+          "mode_on": "ON",
+          "queue_header": "В очереди: {count}"
         },
         "errors": {
           "connect_cloud": "Не удалось подключиться",
@@ -1008,7 +1207,7 @@ window.__koanUiManifestData = {
           "panel": "Загрузка..."
         },
         "models": {
-          "copilot_option": "🤖 Copilot (VS Code)",
+          "copilot_option": "Copilot (VS Code)",
           "default_option": "{model} (по умолч.)",
           "embed_bge": "bge-m3 (567M, multilingual)",
           "embed_minilm": "all-minilm (23M, быстрая)",
@@ -1016,13 +1215,39 @@ window.__koanUiManifestData = {
           "embed_nomic": "nomic-embed-text (137M, рекомендуется)",
           "embed_snowflake": "snowflake-arctic-embed (335M)",
           "local_embed_option": "{name} ({size}, локальная)",
-          "local_option": "🟢 {name} {size}",
-          "pool_option": "🔄 Пул: {name} ({count} мод.)"
+          "local_option": "{name} {size}",
+          "pool_option": "Пул: {name} ({count} мод.)"
+        },
+        "page": {
+          "answer_model": "Кто отвечает",
+          "channels_action": "Подключить и проверить каналы",
+          "devices_action": "Управлять устройствами",
+          "footer": "Изменения сохраняются соответствующим управлением.",
+          "hints": {
+            "advanced": "Режим разработчика и распознавание речи.",
+            "channels": "Подключения и проверка доступа к каналам.",
+            "devices": "Подключённые устройства и приложение спутника.",
+            "models": "Провайдеры, отдельные режимы и пулы моделей.",
+            "privacy": "Хранение, удаление и поиск по вашим данным.",
+            "simple": "Выберите модель, язык и видимость фоновой активности."
+          },
+          "key_unavailable": "Системное хранилище ключей недоступно.",
+          "navigation": "Разделы настроек",
+          "privacy_action": "Что Koan знает и как удалить данные",
+          "sections": {
+            "advanced": "Расширенные",
+            "channels": "Каналы",
+            "devices": "Устройства",
+            "models": "Модели",
+            "privacy": "Данные и приватность",
+            "simple": "Просто работай"
+          },
+          "title": "Настройки"
         },
         "pools": {
-          "all_available": "Все {count} моделей доступны ✓",
+          "all_available": "Все {count} моделей доступны ",
           "assigned_prefix": "→",
-          "card_icon": "🔄",
+          "card_icon": "",
           "checking": "Проверяю модели в пулах...",
           "create_button": "+ Создать пул",
           "create_verb": "создан",
@@ -1047,21 +1272,21 @@ window.__koanUiManifestData = {
           "nothing": "Нечего проверять",
           "replaced": "Заменено {count} моделей",
           "update_verb": "обновлён",
-          "validate_button": "🔍 Проверить",
+          "validate_button": "Проверить",
           "validate_button_title": "Проверить доступность моделей в пулах"
         },
         "providers": {
           "add_cloud_model_title": "Добавить модель — {cloud}",
           "add_provider_button": "+ Добавить провайдер",
-          "api_key_label": "API Key",
+          "api_key_label": "Ключ API",
           "api_key_placeholder": "sk-...",
           "available_models_label": "Доступные модели",
           "cloud_quick_hint": "Облачные модели (OpenRouter и др.) добавляются через API-ключ; после сохранения появятся в списке выше.",
           "connect_button": "Подключить",
-          "connect_openrouter": "☁ Подключить OpenRouter",
+          "connect_openrouter": "Подключить OpenRouter",
           "icon_map": {
-            "cloud": "☁",
-            "ollama": "🟢"
+            "cloud": "",
+            "ollama": ""
           },
           "key_hint": "Ключ будет сохранён в профиле модели",
           "local_name": "Ollama (локальный)",
@@ -1074,21 +1299,21 @@ window.__koanUiManifestData = {
         },
         "sections": {
           "advanced_bundle": "Расширенные настройки",
-          "copilot": "🤖 Copilot Routing",
+          "copilot": "Маршрутизация Copilot",
           "copilot_hint": "Включённые режимы ставятся в очередь для Copilot (VS Code MCP) вместо выполнения собственной LLM.<br>Copilot забирает задания через <code>koan_copilot_queue</code>.",
           "developer_tools": "Расширенный режим (вкладки для разработчика)",
-          "group_consciousness": "🧠 Сознание (чат)",
-          "group_subconscious": "🌙 Подсознание (фоновые режимы)",
-          "groups": "🧩 Группы действий",
+          "group_consciousness": "Сознание (чат)",
+          "group_subconscious": "Подсознание (фоновые режимы)",
+          "groups": "Два контура мышления",
           "groups_hint": "Групповая модель применяется ко всем режимам группы, у которых нет индивидуальной настройки. Пустое значение — использовать глобальный дефолт.",
-          "main_model": "🤖 Основная модель (по умолчанию)",
+          "main_model": "Основная модель (по умолчанию)",
           "main_model_hint": "Модель по умолчанию для режимов без индивидуальной настройки. Чат и каждый фоновый режим можно настроить отдельно ниже.",
           "mode_lock": "Заблокировать (авто-изменения запрещены)",
           "mode_models": "Модели по режимам",
-          "pools": "🔄 Пулы моделей",
+          "pools": "Пулы моделей",
           "pools_hint": "Пул — группа моделей, используемых по кругу (round-robin). Если одна модель тормозит, следующее действие использует другую.",
           "providers": "Провайдеры",
-          "vector": "🧠 Vector Store (Embedding)",
+          "vector": "Семантический поиск",
           "vector_disabled_hint": "Семантический поиск отключён. Текстовый поиск (FTS5) продолжает работать.",
           "vector_hint": "Embedding используется для семантического поиска (RAG). Работает независимо от основного LLM-провайдера.",
           "vector_install_hint": "Для установки модели: <code>ollama pull nomic-embed-text</code>"
@@ -1100,7 +1325,7 @@ window.__koanUiManifestData = {
           "flag_set": "{flag} = {value}",
           "group_set": "{group} → {model}",
           "mode_set": "{mode} → {model}",
-          "mode_set_pool": "{mode} → 🔄 {pool}",
+          "mode_set_pool": "{mode} → {pool}",
           "model_switched": "Модель: {model}",
           "ollama_refreshed": "Ollama: {count} моделей",
           "profile_deleted": "Профиль {profile} удалён",
@@ -1109,17 +1334,17 @@ window.__koanUiManifestData = {
         },
         "type": "settings_panel",
         "vector": {
-          "api_key_label": "API Key",
+          "api_key_label": "Ключ API",
           "api_key_placeholder": "sk-...",
-          "base_url_label": "Base URL",
+          "base_url_label": "Адрес сервера",
           "base_url_placeholder": "https://api.openai.com",
           "model_label": "Модель",
           "model_placeholder": "text-embedding-3-small",
-          "option_disabled": "⛔ Отключён",
-          "option_ollama": "🟢 Ollama (локальный)",
-          "option_openai_compat": "☁ OpenAI-compat",
+          "option_disabled": "Отключён",
+          "option_ollama": "Ollama (локальный)",
+          "option_openai_compat": "Совместимый с OpenAI",
           "provider_label": "Провайдер",
-          "reindex_button": "🔄 Переиндексация",
+          "reindex_button": "Переиндексация",
           "reindex_confirm": "Переиндексировать все документы? Это может занять некоторое время.",
           "reindex_result": "Переиндексация: {count} документов",
           "reindex_title": "Переиндексировать все документы",
@@ -1127,7 +1352,23 @@ window.__koanUiManifestData = {
         }
       },
       {
+        "activity": {
+          "error": "Данные недоступны. Попробуйте обновить страницу.",
+          "loading": "Загрузка…",
+          "no_running_tasks": "Нет выполняемых задач",
+          "ready": "",
+          "refreshing": "Обновление…",
+          "stale": "Не удалось обновить. Показаны прежние данные."
+        },
         "channels": {
+          "add_channel": {
+            "en": "+ Channel",
+            "ru": "+ Канал"
+          },
+          "approve_send": {
+            "en": "Approve sending",
+            "ru": "Одобрить отправку"
+          },
           "back_to_chat": {
             "en": "Feed",
             "ru": "Лента"
@@ -1138,6 +1379,10 @@ window.__koanUiManifestData = {
             "people": "👥 Люди",
             "resources": "📰 Ресурсы",
             "services": "🔧 Сервисы"
+          },
+          "connected_group": {
+            "en": "Connected",
+            "ru": "Подключено"
           },
           "connection_indicators": {
             "auth_required": "●",
@@ -1153,17 +1398,57 @@ window.__koanUiManifestData = {
             "en": "Messages will appear here. Write the first one below.",
             "ru": "Здесь появятся сообщения. Напишите первое сообщение ниже."
           },
+          "empty_messages_readonly": {
+            "en": "Messages will appear here.",
+            "ru": "Здесь появятся сообщения."
+          },
           "input_placeholder": {
             "en": "Write to {title}…",
             "ru": "Написать в {title}…"
+          },
+          "load_error": {
+            "en": "Could not load channels. Try again.",
+            "ru": "Не удалось загрузить каналы. Попробуйте ещё раз."
           },
           "loading_messages": "Загрузка…",
           "members_title": {
             "en": "Members",
             "ru": "Участники"
           },
+          "messages_error": {
+            "en": "Could not load messages. Try again.",
+            "ru": "Не удалось загрузить сообщения. Попробуйте ещё раз."
+          },
           "none": "Нет каналов",
-          "pinned_prefix": "📌 "
+          "pinned_prefix": "📌 ",
+          "previous_list": {
+            "en": "Showing the previous list.",
+            "ru": "Показан предыдущий список."
+          },
+          "read_only": {
+            "en": "Read only",
+            "ru": "Только чтение"
+          },
+          "retry": {
+            "en": "Retry",
+            "ru": "Повторить"
+          },
+          "send_hint": {
+            "en": "Enter — approve sending · Shift+Enter — new line",
+            "ru": "Enter — одобрить отправку · Shift+Enter — перенос"
+          },
+          "subchannels_error": {
+            "en": "Could not load subchannels. Try again.",
+            "ru": "Не удалось загрузить подканалы. Попробуйте ещё раз."
+          },
+          "unnamed_channel": {
+            "en": "Channel",
+            "ru": "Канал"
+          },
+          "unnamed_conversation": {
+            "en": "Conversation",
+            "ru": "Разговор"
+          }
         },
         "common": {
           "activity_icons": {
@@ -1188,11 +1473,572 @@ window.__koanUiManifestData = {
           "load_error": "Ошибка загрузки",
           "loading": "Загрузка..."
         },
+        "connections": {
+          "account": "Адрес почты",
+          "account_label": "Учётная запись",
+          "api_hash": "Секрет приложения",
+          "api_id": "API ID",
+          "app_password": "Пароль приложения",
+          "auth": "Авторизация",
+          "checks": "Проверки подключения",
+          "code": "Код подтверждения",
+          "code_cell": "Символ кода {number}",
+          "credentials": "Доступ",
+          "details": {
+            "en": "Details",
+            "ru": "Подробности"
+          },
+          "directions_body": "Другие подключения появятся по мере реализации. Здесь пока нет действий для их настройки.",
+          "directions_title": "Другие каналы — направление",
+          "email_title": "Email · только чтение",
+          "empty_recovery": "Укажите адрес почты",
+          "events": "Получено событий",
+          "failed": "Операция не выполнена",
+          "help": "Помощь с доступом",
+          "last_error": "Последняя ошибка",
+          "loading": "Загрузка…",
+          "mailboxes": "Папок",
+          "needs_auth": "Требуется авторизация",
+          "none": "Нет соединений",
+          "password": "Пароль двухэтапной проверки",
+          "phone": "Телефон",
+          "read": "Возможность чтения",
+          "read_check": "Проверочное чтение",
+          "read_failed": "Не удалось",
+          "read_ok": "Выполнено",
+          "read_only": "Только чтение IMAP",
+          "read_source": "Проверка подключения Email",
+          "read_unknown": "Ещё не проверено",
+          "reconnect": "Переподключить",
+          "recovery_request": "Запрос восстановления",
+          "refreshed": "Состояние соединения обновлено",
+          "revoke": "Отозвать",
+          "revoke_question": "Отозвать соединение {route}?",
+          "revoked": "Соединение отозвано",
+          "route": "Канал",
+          "save": "Сохранить и проверить",
+          "send": "Отправка",
+          "send_code": "Получить код",
+          "session": "Сессия",
+          "statuses": {
+            "auth_required": "Требуется авторизация",
+            "available": "Доступно",
+            "blocked": "Заблокировано",
+            "connected": "Подключена",
+            "not_connected": "Не подключена",
+            "ok": "Доступно",
+            "read_only": "Только чтение",
+            "transport_missing": "Транспорт отсутствует",
+            "transport_unavailable": "Транспорт недоступен",
+            "unavailable": "Недоступно",
+            "unknown": "Нет данных",
+            "unsupported": "Не поддерживается"
+          },
+          "telegram_connected": "Telegram подключён",
+          "test_session": "Проверить соединение",
+          "verify": "Подтвердить",
+          "verify_2fa": "Введите пароль двухэтапной проверки",
+          "verify_code": "Введите код подтверждения",
+          "verify_label": "Проверка"
+        },
+        "identity_health": {
+          "empty": {
+            "en": "No identity data",
+            "ru": "Нет данных по идентичностям"
+          },
+          "empty_sources": {
+            "en": "No identity source data",
+            "ru": "Нет данных по источникам идентичностей"
+          },
+          "loading": {
+            "en": "Loading…",
+            "ru": "Загрузка…"
+          },
+          "metrics": {
+            "asks": {
+              "en": "Requests",
+              "ru": "Запросы"
+            },
+            "confirmed": {
+              "en": "Confirmed",
+              "ru": "Подтверждены"
+            },
+            "count": {
+              "en": "Count",
+              "ru": "Количество"
+            },
+            "families": {
+              "en": "Evidence",
+              "ru": "Основания"
+            },
+            "kinds": {
+              "en": "Kinds",
+              "ru": "Виды"
+            },
+            "last_sync": {
+              "en": "Last sync",
+              "ru": "Последняя синхронизация"
+            },
+            "profile": {
+              "en": "Profiles",
+              "ru": "Профили"
+            },
+            "profiles": {
+              "en": "Profiles",
+              "ru": "Профили"
+            },
+            "roles": {
+              "en": "Roles",
+              "ru": "Роли"
+            },
+            "sightings": {
+              "en": "Observations",
+              "ru": "Наблюдения"
+            },
+            "subjects": {
+              "en": "Subjects",
+              "ru": "Субъекты"
+            },
+            "types": {
+              "en": "Types",
+              "ru": "Типы"
+            }
+          },
+          "retry": {
+            "en": "Retry",
+            "ru": "Повторить"
+          },
+          "section": {
+            "en": "Source",
+            "ru": "Источник"
+          },
+          "sections": {
+            "conflicts": {
+              "en": "Conflicts",
+              "ru": "Противоречия"
+            },
+            "person_candidates": {
+              "en": "Candidates",
+              "ru": "Кандидаты"
+            },
+            "satellite_contacts": {
+              "en": "Satellite contacts",
+              "ru": "Контакты Satellite"
+            },
+            "telegram": {
+              "en": "Telegram data",
+              "ru": "Данные Telegram"
+            }
+          },
+          "statuses": {
+            "ok": {
+              "en": "OK",
+              "ru": "В норме"
+            },
+            "pending": {
+              "en": "Pending",
+              "ru": "Ожидание"
+            },
+            "unknown": {
+              "en": "Unknown",
+              "ru": "Неизвестно"
+            },
+            "warn": {
+              "en": "Needs review",
+              "ru": "Нужна проверка"
+            }
+          },
+          "terms": {
+            "bank_recipient": {
+              "en": "Transfer recipient",
+              "ru": "Получатель перевода"
+            },
+            "call_log": {
+              "en": "Call log",
+              "ru": "Журнал звонков"
+            },
+            "displayed_name": {
+              "en": "Displayed name",
+              "ru": "Отображаемое имя"
+            },
+            "email": {
+              "en": "Email",
+              "ru": "Почта"
+            },
+            "inbound_sender_ambiguity": {
+              "en": "Sender clarification",
+              "ru": "Уточнение отправителя"
+            },
+            "mentioned": {
+              "en": "Mentioned",
+              "ru": "Упомянут"
+            },
+            "organization": {
+              "en": "Organization",
+              "ru": "Организация"
+            },
+            "participant": {
+              "en": "Participant",
+              "ru": "Участник"
+            },
+            "person": {
+              "en": "Person",
+              "ru": "Человек"
+            },
+            "person_conflict": {
+              "en": "Profile conflict",
+              "ru": "Противоречие профилей"
+            },
+            "person_reference_disambiguation": {
+              "en": "Person reference clarification",
+              "ru": "Уточнение упоминания человека"
+            },
+            "person_target_disambiguation": {
+              "en": "Recipient clarification",
+              "ru": "Уточнение адресата"
+            },
+            "phone": {
+              "en": "Phone",
+              "ru": "Телефон"
+            },
+            "phone_match": {
+              "en": "Phone match",
+              "ru": "Совпадение телефона"
+            },
+            "phonebook_name": {
+              "en": "Contact name",
+              "ru": "Имя в контактах"
+            },
+            "recipient": {
+              "en": "Recipient",
+              "ru": "Получатель"
+            },
+            "sender": {
+              "en": "Sender",
+              "ru": "Отправитель"
+            },
+            "speaker": {
+              "en": "Speaker",
+              "ru": "Говорящий"
+            },
+            "telegram_match": {
+              "en": "Telegram match",
+              "ru": "Совпадение Telegram"
+            },
+            "telegram_peer": {
+              "en": "Telegram contact",
+              "ru": "Контакт Telegram"
+            },
+            "unknown": {
+              "en": "Unknown",
+              "ru": "Неизвестно"
+            },
+            "user_confirmed": {
+              "en": "User confirmation",
+              "ru": "Подтверждение пользователя"
+            },
+            "voice_print": {
+              "en": "Voice print",
+              "ru": "Отпечаток голоса"
+            }
+          },
+          "title": {
+            "en": "Identity sync",
+            "ru": "Синхронизация идентичностей"
+          },
+          "unavailable": {
+            "en": "Could not load identity health.",
+            "ru": "Не удалось загрузить сводку идентичностей."
+          }
+        },
+        "inbox": {
+          "answered_when_should_have_drafted": {
+            "en": "Should draft",
+            "ru": "Нужен был черновик"
+          },
+          "approve": {
+            "en": "Approve sending",
+            "ru": "Одобрить отправку"
+          },
+          "bad_packet_summary": {
+            "en": "Bad summary",
+            "ru": "Неточная сводка"
+          },
+          "bad_result": {
+            "en": "Bad result",
+            "ru": "Плохой результат"
+          },
+          "cached_data": {
+            "en": "Previously loaded data is shown.",
+            "ru": "Показаны ранее загруженные данные."
+          },
+          "cancel_edit": {
+            "en": "Cancel edit",
+            "ru": "Отменить правку"
+          },
+          "card_missing": {
+            "en": "Inbox card not found",
+            "ru": "Карточка не найдена"
+          },
+          "channel_missing": {
+            "en": "This card has no channel",
+            "ru": "У карточки нет канала"
+          },
+          "channel_unavailable": {
+            "en": "Channel panel is unavailable",
+            "ru": "Панель каналов недоступна"
+          },
+          "collapse_draft": {
+            "en": "Collapse",
+            "ru": "Свернуть"
+          },
+          "comment_placeholder": {
+            "en": "Comment",
+            "ru": "Комментарий"
+          },
+          "comment_required": {
+            "en": "Add a comment first",
+            "ru": "Сначала добавьте комментарий"
+          },
+          "confirmation_note": {
+            "en": "Will not send without confirmation",
+            "ru": "Без подтверждения не уйдёт"
+          },
+          "convert_to_task": {
+            "en": "Convert to task",
+            "ru": "Сделать задачей"
+          },
+          "diagnostics_summary": {
+            "en": "Diagnostics",
+            "ru": "Подробности"
+          },
+          "draft_label": {
+            "en": "Draft text",
+            "ru": "Текст черновика"
+          },
+          "draft_placeholder": {
+            "en": "Draft or reason",
+            "ru": "Черновик или причина"
+          },
+          "draft_required": {
+            "en": "Enter draft text",
+            "ru": "Введите текст черновика"
+          },
+          "drafted_when_should_have_answered": {
+            "en": "Should answer",
+            "ru": "Нужен был ответ"
+          },
+          "edit": {
+            "en": "Edit",
+            "ru": "Изменить"
+          },
+          "empty_active": {
+            "en": "Nothing needs your attention.",
+            "ru": "Ничего не ждёт вас."
+          },
+          "empty_all": {
+            "en": "No requests yet.",
+            "ru": "Запросов пока нет."
+          },
+          "empty_sent": {
+            "en": "Nothing has been sent yet.",
+            "ru": "Пока ничего не отправлено."
+          },
+          "expand_draft": {
+            "en": "Show all",
+            "ru": "Показать всё"
+          },
+          "failure_kind": {
+            "en": "Failure kind",
+            "ru": "Тип ошибки"
+          },
+          "feedback_local": {
+            "en": "Feedback saved locally",
+            "ru": "Отзыв сохранён локально"
+          },
+          "feedback_queued": {
+            "en": "Feedback queued",
+            "ru": "Отзыв ожидает отправки"
+          },
+          "filter_all": {
+            "en": "All",
+            "ru": "Всё"
+          },
+          "filter_sent": {
+            "en": "Sent",
+            "ru": "Отправлено"
+          },
+          "filter_waiting": {
+            "en": "Needs me",
+            "ru": "Ждёт меня"
+          },
+          "generic_item": {
+            "en": "Request",
+            "ru": "Запрос"
+          },
+          "good_result": {
+            "en": "Good result",
+            "ru": "Хороший результат"
+          },
+          "ignore_thread": {
+            "en": "Ignore",
+            "ru": "Игнорировать"
+          },
+          "kind_channel_auth_recovery": {
+            "en": "Channel connection",
+            "ru": "Подключение канала"
+          },
+          "kind_inbound_followup": {
+            "en": "Reply draft",
+            "ru": "Ответ собеседнику"
+          },
+          "kind_send_draft": {
+            "en": "Send draft",
+            "ru": "Черновик отправки"
+          },
+          "last_delivery_error": {
+            "en": "Last sending error",
+            "ru": "Последняя ошибка отправки"
+          },
+          "leaked_secret": {
+            "en": "Secret leak",
+            "ru": "Раскрыт секрет"
+          },
+          "load_error": {
+            "en": "Could not load inbox.",
+            "ru": "Не удалось загрузить входящие."
+          },
+          "loading": {
+            "en": "Loading…",
+            "ru": "Загрузка…"
+          },
+          "missed_evidence": {
+            "en": "Missed evidence",
+            "ru": "Не учтены данные"
+          },
+          "open_channel": {
+            "en": "Open channel",
+            "ru": "Открыть канал"
+          },
+          "previous_delivery": {
+            "en": "Previous attempt",
+            "ru": "Предыдущая попытка"
+          },
+          "reason_label": {
+            "en": "Why I suggest this",
+            "ru": "Почему предлагаю"
+          },
+          "refresh": {
+            "en": "Refresh",
+            "ru": "Обновить"
+          },
+          "reject": {
+            "en": "Reject",
+            "ru": "Отклонить"
+          },
+          "repeat_sent": {
+            "en": "This text already went to {target} today at {time}",
+            "ru": "Такой текст уже ушёл {target} сегодня в {time}"
+          },
+          "retry": {
+            "en": "Retry",
+            "ru": "Повторить"
+          },
+          "risk_critical": {
+            "en": "Critical risk",
+            "ru": "Критический риск"
+          },
+          "risk_high": {
+            "en": "High risk",
+            "ru": "Высокий риск"
+          },
+          "risk_low": {
+            "en": "Low risk",
+            "ru": "Низкий риск"
+          },
+          "risk_medium": {
+            "en": "Medium risk",
+            "ru": "Средний риск"
+          },
+          "save_edit": {
+            "en": "Save edit",
+            "ru": "Сохранить правку"
+          },
+          "save_error": {
+            "en": "Could not save the edit.",
+            "ru": "Не удалось сохранить правку."
+          },
+          "send": {
+            "en": "Send",
+            "ru": "Отправить"
+          },
+          "send_feedback": {
+            "en": "Send feedback",
+            "ru": "Отправить отзыв"
+          },
+          "status_cancelled": {
+            "en": "Cancelled",
+            "ru": "Отменено"
+          },
+          "status_completed": {
+            "en": "Request closed",
+            "ru": "Запрос закрыт"
+          },
+          "status_converted": {
+            "en": "Converted to a task",
+            "ru": "Перенесено в задачу"
+          },
+          "status_failed": {
+            "en": "Sending failed",
+            "ru": "Не удалось отправить"
+          },
+          "status_ignored": {
+            "en": "Ignored",
+            "ru": "Пропущено"
+          },
+          "status_pending": {
+            "en": "Waiting for you",
+            "ru": "Ждёт вас"
+          },
+          "status_rejected": {
+            "en": "Rejected",
+            "ru": "Отклонено"
+          },
+          "status_send_failed": {
+            "en": "Sending failed",
+            "ru": "Не удалось отправить"
+          },
+          "status_sending": {
+            "en": "Sending",
+            "ru": "Отправляется"
+          },
+          "status_sent": {
+            "en": "Sent",
+            "ru": "Отправлено"
+          },
+          "status_verified": {
+            "en": "Delivery verified",
+            "ru": "Доставка подтверждена"
+          },
+          "status_waiting": {
+            "en": "Waiting for you",
+            "ru": "Ждёт вас"
+          },
+          "target_label": {
+            "en": "To",
+            "ru": "Кому"
+          },
+          "wrong_tool_selected": {
+            "en": "Wrong tool",
+            "ru": "Неверный инструмент"
+          }
+        },
         "insights": {
           "empty": "Инсайтов пока нет"
         },
         "reflections": {
-          "empty": "Пока нет размышлений"
+          "empty": "Пока нет размышлений",
+          "unavailable": "Не удалось загрузить размышления"
         },
         "satellites": {
           "cancel_button": "Отмена",
@@ -1203,6 +2049,18 @@ window.__koanUiManifestData = {
           "connect_short_button": "Подключить",
           "connect_to_relay": "Подключение к Relay...",
           "connected_to_relay": "Подключено к Relay",
+          "device_status_offline": {
+            "en": "Offline",
+            "ru": "Не в сети"
+          },
+          "device_status_online": {
+            "en": "Online",
+            "ru": "На связи"
+          },
+          "device_status_unknown": {
+            "en": "Status unknown",
+            "ru": "Статус неизвестен"
+          },
           "disconnect_button": "Отключить",
           "disconnected_from_relay": "Отключено от Relay",
           "email_label": "Email",
@@ -1217,12 +2075,21 @@ window.__koanUiManifestData = {
           "pairing_code_label": "Код пейринга",
           "password_label": "Пароль",
           "password_placeholder": "Пароль",
-          "primary_name": "Primary",
-          "primary_section": "Primary",
+          "primary_name": {
+            "en": "Primary",
+            "ru": "Основное устройство"
+          },
+          "primary_section": {
+            "en": "Primary",
+            "ru": "Главное устройство"
+          },
           "relay_connected": "подключён",
           "relay_disconnected": "отключён",
           "relay_not_configured": "Relay не настроен",
           "relay_status": "Relay {status}",
+          "relay_tls_sha256_hint": "Нужен, только если у Relay собственный сертификат. Отпечаток знает администратор Relay.",
+          "relay_tls_sha256_label": "Отпечаток сертификата SHA-256 (необязательно)",
+          "relay_tls_sha256_placeholder": "AB:CD:…",
           "relay_url_label": "Relay URL",
           "relay_url_placeholder": "https://relay.example.com",
           "relay_url_value": "",
@@ -1314,6 +2181,12 @@ window.__koanUiManifestData = {
             "data_label": "Данные (JSON)",
             "title": "Новая запись — {type}"
           },
+          "delete_request": {
+            "chip": "Koan просит удалить",
+            "chip_title": "Koan просит удалить эту запись вместе с её файлами: {reason}. Удалить — кнопка «Удалить», оставить — «Оставить».",
+            "keep": "Оставить",
+            "kept": "Оставлено #{id}"
+          },
           "detail": {
             "created_updated": "создано: {created} · обновлено: {updated}",
             "data_label": "Данные",
@@ -1321,14 +2194,418 @@ window.__koanUiManifestData = {
             "deleted": "Удалено #{id}",
             "invalid_json": "Невалидный JSON",
             "json_label": "JSON ▾",
+            "person_page_title": "Человек",
             "saved": "Сохранено"
           },
           "empty": "Нет записей",
+          "files_removed": "Удалено #{id} вместе с файлами",
           "filtered_hint": " (попробуйте изменить фильтр)",
           "load_error": "Ошибка загрузки",
           "not_found": "Не найдено",
           "pagination": "{from}–{to} из {filtered}{suffix}",
           "pagination_filtered_suffix": " (фильтр из {total})",
+          "person": {
+            "action": {
+              "en": "Action",
+              "ru": "Действие"
+            },
+            "actions": {
+              "archive": {
+                "en": "Archive",
+                "ru": "В архив"
+              },
+              "blacklist_conversations": {
+                "en": "Exclude conversation details",
+                "ru": "Исключить подробности бесед"
+              },
+              "confirm": {
+                "en": "Confirm",
+                "ru": "Подтвердить"
+              },
+              "forget": {
+                "en": "Forget",
+                "ru": "Забыть"
+              },
+              "merge": {
+                "en": "Merge",
+                "ru": "Объединить"
+              },
+              "split": {
+                "en": "Split",
+                "ru": "Разделить"
+              },
+              "unblacklist_conversations": {
+                "en": "Restore conversation details",
+                "ru": "Вернуть подробности бесед"
+              }
+            },
+            "all_areas": {
+              "en": "All areas",
+              "ru": "Все области"
+            },
+            "card": {
+              "empty": {
+                "en": "No details yet.",
+                "ru": "Сведений пока нет."
+              },
+              "loading": {
+                "en": "Loading…",
+                "ru": "Загрузка…"
+              },
+              "retry": {
+                "en": "Retry",
+                "ru": "Повторить"
+              },
+              "unavailable": {
+                "en": "Could not load the person card.",
+                "ru": "Не удалось загрузить карточку человека."
+              }
+            },
+            "card_label": {
+              "en": "Person card",
+              "ru": "Карточка человека"
+            },
+            "conversations_blocked": {
+              "en": "Conversation details excluded",
+              "ru": "Подробности бесед исключены"
+            },
+            "conversations_restored": {
+              "en": "Conversation details restored",
+              "ru": "Подробности бесед восстановлены"
+            },
+            "empty": {
+              "en": "No confirmed people",
+              "ru": "Нет подтверждённых людей"
+            },
+            "episode": {
+              "en": "Episode",
+              "ru": "Эпизод"
+            },
+            "episodes_label": {
+              "en": "Recent episodes",
+              "ru": "Последние эпизоды"
+            },
+            "explain_label": {
+              "en": "Evidence",
+              "ru": "Основания"
+            },
+            "families": {
+              "bank_recipient": {
+                "en": "Transfer recipient",
+                "ru": "Получатель перевода"
+              },
+              "call_log": {
+                "en": "Call log",
+                "ru": "Журнал звонков"
+              },
+              "displayed_name": {
+                "en": "Displayed name",
+                "ru": "Отображаемое имя"
+              },
+              "phone_match": {
+                "en": "Phone match",
+                "ru": "Совпадение телефона"
+              },
+              "phonebook_name": {
+                "en": "Contact name",
+                "ru": "Имя в контактах"
+              },
+              "telegram_match": {
+                "en": "Telegram match",
+                "ru": "Совпадение Telegram"
+              },
+              "user_confirmed": {
+                "en": "User confirmation",
+                "ru": "Подтверждение пользователя"
+              },
+              "voice_print": {
+                "en": "Voice print",
+                "ru": "Отпечаток голоса"
+              }
+            },
+            "fields": {
+              "identity_confidence": {
+                "en": "Identity confidence",
+                "ru": "Уверенность в совпадении"
+              },
+              "importance_score": {
+                "en": "Importance",
+                "ru": "Важность"
+              },
+              "primary_area": {
+                "en": "Area",
+                "ru": "Область"
+              },
+              "status": {
+                "en": "Status",
+                "ru": "Статус"
+              }
+            },
+            "forget_question": {
+              "en": "Forget this person?",
+              "ru": "Забыть этого человека?"
+            },
+            "forget_title": {
+              "en": "Forget person",
+              "ru": "Забыть человека"
+            },
+            "forgotten": {
+              "en": "Person data deleted",
+              "ru": "Данные человека удалены"
+            },
+            "history": {
+              "actions": {
+                "archived": {
+                  "en": "Archived",
+                  "ru": "В архиве"
+                },
+                "confirmed": {
+                  "en": "Confirmed",
+                  "ru": "Подтверждён"
+                },
+                "conflict": {
+                  "en": "Conflict detected",
+                  "ru": "Обнаружено противоречие"
+                },
+                "conversation_blacklisted": {
+                  "en": "Conversations blocked",
+                  "ru": "Беседы заблокированы"
+                },
+                "conversation_unblacklisted": {
+                  "en": "Conversations unblocked",
+                  "ru": "Беседы разблокированы"
+                },
+                "created_candidate": {
+                  "en": "Candidate created",
+                  "ru": "Создан кандидат"
+                },
+                "manual_channel_link_confirmed": {
+                  "en": "Channel link confirmed",
+                  "ru": "Связь с каналом подтверждена"
+                },
+                "manual_channel_link_reassigned": {
+                  "en": "Channel link reassigned",
+                  "ru": "Связь с каналом переназначена"
+                },
+                "manual_channel_link_unlinked": {
+                  "en": "Channel link removed",
+                  "ru": "Связь с каналом удалена"
+                },
+                "manual_distinct": {
+                  "en": "Marked as different people",
+                  "ru": "Отмечены как разные люди"
+                },
+                "manual_keep_same": {
+                  "en": "Same person confirmed",
+                  "ru": "Подтверждено совпадение"
+                },
+                "manual_merge": {
+                  "en": "Merged manually",
+                  "ru": "Объединены вручную"
+                },
+                "manual_split": {
+                  "en": "Split manually",
+                  "ru": "Разделены вручную"
+                },
+                "manual_unknown": {
+                  "en": "Match unresolved",
+                  "ru": "Совпадение не определено"
+                },
+                "matched": {
+                  "en": "Match found",
+                  "ru": "Найдено совпадение"
+                },
+                "merged_from": {
+                  "en": "Data added by merge",
+                  "ru": "Добавлены данные при объединении"
+                },
+                "merged_into": {
+                  "en": "Merged into another profile",
+                  "ru": "Объединён с другим профилем"
+                },
+                "promoted": {
+                  "en": "Confirmed",
+                  "ru": "Подтверждён"
+                },
+                "split_detected": {
+                  "en": "Split detected",
+                  "ru": "Обнаружена необходимость разделения"
+                },
+                "split_from": {
+                  "en": "Created by split",
+                  "ru": "Создан при разделении"
+                },
+                "subconscious_candidate_created": {
+                  "en": "Candidate created by subconscious",
+                  "ru": "Кандидат создан подсознанием"
+                },
+                "subconscious_confirmed": {
+                  "en": "Confirmed by subconscious",
+                  "ru": "Подтверждён подсознанием"
+                },
+                "subconscious_matched": {
+                  "en": "Match found by subconscious",
+                  "ru": "Совпадение найдено подсознанием"
+                },
+                "subconscious_proposal_applied": {
+                  "en": "Subconscious proposal applied",
+                  "ru": "Применено предложение подсознания"
+                }
+              },
+              "empty": {
+                "en": "No state changes yet",
+                "ru": "Переходов пока нет"
+              },
+              "label": {
+                "en": "State history",
+                "ru": "История состояния"
+              },
+              "loading": {
+                "en": "Loading…",
+                "ru": "Загрузка…"
+              },
+              "other_action": {
+                "en": "State change",
+                "ru": "Изменение состояния"
+              },
+              "overview": {
+                "en": "Overview",
+                "ru": "Обзор"
+              },
+              "reasons": {
+                "lifecycle_tick_archive": {
+                  "en": "Archived during state review",
+                  "ru": "Перенесён в архив при проверке состояния"
+                },
+                "lifecycle_tick_conflict": {
+                  "en": "Conflict found during state review",
+                  "ru": "Противоречие найдено при проверке состояния"
+                },
+                "lifecycle_tick_promote": {
+                  "en": "Confirmed during state review",
+                  "ru": "Подтверждён при проверке состояния"
+                },
+                "two_families_and_85": {
+                  "en": "Two evidence families and at least 85% confidence",
+                  "ru": "Два вида оснований и уверенность не ниже 85%"
+                }
+              },
+              "retry": {
+                "en": "Retry",
+                "ru": "Повторить"
+              },
+              "saved": {
+                "en": "Could not refresh history. Showing saved card data.",
+                "ru": "Не удалось обновить историю. Показаны данные карточки."
+              },
+              "tabs": {
+                "en": "Record details",
+                "ru": "Сведения о записи"
+              },
+              "unavailable": {
+                "en": "Could not load state history.",
+                "ru": "Не удалось загрузить историю состояния."
+              }
+            },
+            "identifier": {
+              "en": "Identifier",
+              "ru": "Идентификатор"
+            },
+            "identifiers": {
+              "display_name": {
+                "en": "Name",
+                "ru": "Имя"
+              },
+              "email": {
+                "en": "Email",
+                "ru": "Почта"
+              },
+              "name": {
+                "en": "Name",
+                "ru": "Имя"
+              },
+              "phone": {
+                "en": "Phone",
+                "ru": "Телефон"
+              },
+              "telegram": {
+                "en": "Telegram",
+                "ru": "Telegram"
+              },
+              "telegram_id": {
+                "en": "Telegram",
+                "ru": "Telegram"
+              },
+              "voice_print": {
+                "en": "Voice print",
+                "ru": "Отпечаток голоса"
+              }
+            },
+            "identifiers_label": {
+              "en": "Identifiers",
+              "ru": "Идентификаторы"
+            },
+            "other_role": {
+              "en": "Other role",
+              "ru": "Другая роль"
+            },
+            "other_source": {
+              "en": "Other source",
+              "ru": "Другой источник"
+            },
+            "person": {
+              "en": "Person",
+              "ru": "Человек"
+            },
+            "roles": {
+              "mentioned": {
+                "en": "Mentioned",
+                "ru": "Упомянут"
+              },
+              "participant": {
+                "en": "Participant",
+                "ru": "Участник"
+              },
+              "recipient": {
+                "en": "Recipient",
+                "ru": "Получатель"
+              },
+              "sender": {
+                "en": "Sender",
+                "ru": "Отправитель"
+              },
+              "speaker": {
+                "en": "Speaker",
+                "ru": "Говорящий"
+              }
+            },
+            "statuses": {
+              "archived": {
+                "en": "Archived",
+                "ru": "В архиве"
+              },
+              "candidate": {
+                "en": "Candidate",
+                "ru": "Кандидат"
+              },
+              "confirmed": {
+                "en": "Confirmed",
+                "ru": "Подтверждён"
+              },
+              "conflict": {
+                "en": "Conflict",
+                "ru": "Конфликт"
+              }
+            },
+            "unavailable": {
+              "en": "Action unavailable",
+              "ru": "Действие недоступно"
+            },
+            "unknown_status": {
+              "en": "Unknown status",
+              "ru": "Неизвестный статус"
+            }
+          },
           "quality_icons": {
             "important": "⭐"
           },
@@ -1421,7 +2698,7 @@ window.__koanUiManifestData = {
       }
     ],
     "developer_tools": {
-      "enabled": true,
+      "enabled": false,
       "flag": "show_developer_tools",
       "routes": [
         {
@@ -1551,7 +2828,7 @@ window.__koanUiManifestData = {
           "controls": [
             {
               "action": "entityMgr.showCreate",
-              "class": "btn primary icon-btn",
+              "class": "btn btn-primary icon-btn",
               "icon": "plus",
               "title": "Создать",
               "type": "button"
@@ -1633,10 +2910,10 @@ window.__koanUiManifestData = {
             }
           ],
           "controls_target_id": "tabInboxControls",
-          "title": "Входящие",
+          "title": "Ждёт вас",
           "title_i18n": {
-            "en": "Inbox",
-            "ru": "Входящие"
+            "en": "Waiting for you",
+            "ru": "Ждёт вас"
           }
         }
       },
@@ -1777,16 +3054,40 @@ window.__koanUiManifestData = {
           }
         },
         "workbench_copy": {
+          "application": {
+            "title_i18n": {
+              "en": "Application",
+              "ru": "Программа"
+            }
+          },
           "apps": {
             "title_i18n": {
               "en": "Apps",
               "ru": "Приложения"
             }
           },
+          "awaiting_verdict": {
+            "title_i18n": {
+              "en": "Awaiting verdict",
+              "ru": "Ждёт вердикта"
+            }
+          },
           "close": {
             "title_i18n": {
               "en": "Close",
               "ru": "Закрыть"
+            }
+          },
+          "deferred": {
+            "title_i18n": {
+              "en": "Deferred",
+              "ru": "Отложено"
+            }
+          },
+          "device": {
+            "title_i18n": {
+              "en": "Device",
+              "ru": "Устройство"
             }
           },
           "devices": {
@@ -1819,6 +3120,30 @@ window.__koanUiManifestData = {
               "ru": "Вписать"
             }
           },
+          "last_applied_verdict": {
+            "title_i18n": {
+              "en": "Last applied verdict",
+              "ru": "Последний применённый вердикт"
+            }
+          },
+          "last_seen": {
+            "title_i18n": {
+              "en": "Last seen",
+              "ru": "Последний раз"
+            }
+          },
+          "no_loaded_matches": {
+            "title_i18n": {
+              "en": "No matches in loaded windows",
+              "ru": "В загруженных окнах совпадений нет"
+            }
+          },
+          "no_program": {
+            "title_i18n": {
+              "en": "No application",
+              "ru": "Без программы"
+            }
+          },
           "no_shots": {
             "title_i18n": {
               "en": "No screenshots",
@@ -1829,6 +3154,18 @@ window.__koanUiManifestData = {
             "title_i18n": {
               "en": "No transitions",
               "ru": "Нет переходов"
+            }
+          },
+          "observation_count": {
+            "title_i18n": {
+              "en": "Observations",
+              "ru": "Наблюдения"
+            }
+          },
+          "ready": {
+            "title_i18n": {
+              "en": "Ready",
+              "ru": "Готово"
             }
           },
           "refresh": {
@@ -1855,10 +3192,28 @@ window.__koanUiManifestData = {
               "ru": "Поиск в графе"
             }
           },
+          "search_scope": {
+            "title_i18n": {
+              "en": "Searching loaded windows: {loaded} of {total}",
+              "ru": "Поиск по загруженным {loaded} из {total}"
+            }
+          },
+          "shown_count": {
+            "title_i18n": {
+              "en": "Shown {shown} of {total}",
+              "ru": "Показано {shown} из {total}"
+            }
+          },
           "stale": {
             "title_i18n": {
               "en": "Data may be stale — refresh",
               "ru": "Данные устарели — обновите"
+            }
+          },
+          "state": {
+            "title_i18n": {
+              "en": "State",
+              "ru": "Состояние"
             }
           },
           "surfaces": {
@@ -1873,10 +3228,28 @@ window.__koanUiManifestData = {
               "ru": "Технические детали"
             }
           },
+          "this_computer": {
+            "title_i18n": {
+              "en": "This computer",
+              "ru": "Этот компьютер"
+            }
+          },
           "transitions": {
             "title_i18n": {
               "en": "Transitions",
               "ru": "Переходы"
+            }
+          },
+          "type": {
+            "title_i18n": {
+              "en": "Type",
+              "ru": "Тип"
+            }
+          },
+          "window": {
+            "title_i18n": {
+              "en": "Window",
+              "ru": "Окно"
             }
           }
         }
@@ -1919,7 +3292,7 @@ window.__koanUiManifestData = {
             }
           ],
           "controls_target_id": "tabSettingsControls",
-          "title": "Модели и провайдеры"
+          "title": "Настройки"
         }
       },
       "tabStacks": {
@@ -1975,10 +3348,10 @@ window.__koanUiManifestData = {
         "id": "inbox",
         "load_action": "inboxMgr.load",
         "pane_id": "tabInbox",
-        "title": "Входящие",
+        "title": "Ждёт вас",
         "title_i18n": {
-          "en": "Inbox",
-          "ru": "Входящие"
+          "en": "Waiting for you",
+          "ru": "Ждёт вас"
         }
       },
       {
@@ -2050,8 +3423,7 @@ window.__koanUiManifestData = {
         "icon": "info",
         "id": "info",
         "load_action": [
-          "updateActivity",
-          "updateActiveStacks"
+          "refreshActivityPage"
         ],
         "pane_id": "tabInfo",
         "title": "Активность",
@@ -2072,7 +3444,7 @@ window.__koanUiManifestData = {
           "en": "Stacks",
           "ru": "Стеки и автономия"
         },
-        "visible": true
+        "visible": false
       },
       {
         "developer_only": true,
@@ -2086,7 +3458,7 @@ window.__koanUiManifestData = {
           "en": "Entities",
           "ru": "Сущности"
         },
-        "visible": true
+        "visible": false
       },
       {
         "button_id": "tabBtnResourceGraph",
@@ -2101,7 +3473,7 @@ window.__koanUiManifestData = {
           "en": "Resource graph",
           "ru": "Граф ресурсов"
         },
-        "visible": true
+        "visible": false
       },
       {
         "button_id": "tabBtnIdentityGraph",
@@ -2116,7 +3488,7 @@ window.__koanUiManifestData = {
           "en": "Identity graph",
           "ru": "Граф идентичностей"
         },
-        "visible": true
+        "visible": false
       },
       {
         "button_id": "tabBtnConnections",
@@ -2131,7 +3503,7 @@ window.__koanUiManifestData = {
           "en": "Connections",
           "ru": "Соединения"
         },
-        "visible": true
+        "visible": false
       },
       {
         "developer_only": true,
@@ -2148,7 +3520,7 @@ window.__koanUiManifestData = {
           "en": "Modules",
           "ru": "Модули"
         },
-        "visible": true
+        "visible": false
       },
       {
         "button_id": "tabBtnInsights",
@@ -2163,7 +3535,7 @@ window.__koanUiManifestData = {
           "en": "Insights",
           "ru": "Инсайты"
         },
-        "visible": true
+        "visible": false
       },
       {
         "button_id": "tabBtnKernel",
@@ -2179,7 +3551,7 @@ window.__koanUiManifestData = {
           "en": "Kernel",
           "ru": "Ядро"
         },
-        "visible": true
+        "visible": false
       }
     ],
     "version": "2026.04.21"

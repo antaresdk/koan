@@ -3,6 +3,9 @@ housekeep.py — режим наведения порядка: дедуплик�
 """
 
 import re
+from datetime import datetime, timezone
+from typing import Any, Dict, List
+
 import requests
 
 from logger import log, _safe_print
@@ -10,41 +13,113 @@ from streaming_executor import StreamingExecutor, response_to_chunks, create_com
 from ..constants import MODE_HOUSEKEEP, CHAIN_BALANCER
 from ..parsing import strip_think_tags
 from .base import HOUSEKEEP_PROMPT_TEMPLATE
-from .resource_learn import cleanup_expired_resource_recheck_tasks
+from task_visibility import normalize_task_for_visibility
+from model_usage_owner import track_token_call
 
 
-_RG7_VERIFY_STAT_KEYS = (
-    "planned",
-    "executed",
-    "verified",
-    "drift",
-    "failed",
-    "skipped",
-    "unsupported",
-)
+# Задачи перепроверки старого графа ресурсов. Режим resource_learn, который их
+# ставил, снят (ГР-13); оставшиеся задачи истекают по своему TTL здесь, пока их
+# не удалит ГР-14 вместе с данными старого графа.
+_TASK_ENTITY_TYPE = "tasks"
+_RESOURCE_RECHECK_PROTECTED_TTL_DAYS = 90
 
 
-def build_rg7_verify_housekeep_summary(stats: dict) -> dict:
-    """Собирает кумулятивную RG-7 verify-сводку из runtime stats.
+def _parse_task_ts(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        parsed = value
+    elif isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        try:
+            parsed = datetime.fromisoformat(text)
+        except ValueError:
+            return None
+    else:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
 
-    Возвращает пустой dict, если ни одного verify-прохода ещё не было
-    (т.е. resource_learn никогда не запускал verify-batch). Иначе —
-    словарь с runs + per-outcome counters.
-    """
-    if not isinstance(stats, dict):
-        return {}
-    runs = int(stats.get("rg7_verify_runs", 0) or 0)
-    if runs <= 0:
-        return {}
-    summary: dict = {"runs": runs}
-    for key in _RG7_VERIFY_STAT_KEYS:
-        summary[key] = int(stats.get(f"rg7_verify_{key}", 0) or 0)
-    return summary
+
+def _list_resource_recheck_tasks(entity_manager: Any) -> List[Dict[str, Any]]:
+    if entity_manager is None or not hasattr(entity_manager, "list_entries"):
+        return []
+    try:
+        result = entity_manager.list_entries(_TASK_ENTITY_TYPE, fields=["*"])
+    except TypeError:
+        try:
+            result = entity_manager.list_entries(_TASK_ENTITY_TYPE)
+        except Exception:
+            return []
+    except Exception:
+        return []
+    items = result.get("items") if isinstance(result, dict) else None
+    rows: List[Dict[str, Any]] = []
+    for item in items if isinstance(items, list) else []:
+        if not isinstance(item, dict):
+            continue
+        normalized = normalize_task_for_visibility(item)
+        if not normalized.get("is_resource_recheck"):
+            continue
+        if str(normalized.get("source") or "") != "resource_learn":
+            continue
+        rows.append(normalized)
+    return rows
+
+
+def _resource_recheck_task_ts(task: Dict[str, Any]) -> datetime | None:
+    for field_name in ("updated_at", "completed_at", "created_at"):
+        parsed = _parse_task_ts(task.get(field_name))
+        if parsed is not None:
+            return parsed
+    return None
+
+
+def cleanup_expired_resource_recheck_tasks(entity_manager: Any,
+                                           *,
+                                           now: datetime | None = None) -> Dict[str, int]:
+    current_now = now or datetime.now(timezone.utc)
+    scanned = 0
+    deleted = 0
+    preserved = 0
+
+    if entity_manager is None or not hasattr(entity_manager, "remove_entry"):
+        return {"scanned": 0, "deleted": 0, "preserved": 0}
+
+    for task in _list_resource_recheck_tasks(entity_manager):
+        task_id = int(task.get("id") or 0)
+        task_ts = _resource_recheck_task_ts(task)
+        if task_id <= 0 or task_ts is None:
+            continue
+        scanned += 1
+        age_days = (current_now - task_ts).total_seconds() / 86400.0
+        ttl_days = max(1, int(task.get("ttl_days") or 30))
+        protected = bool(task.get("repair_scheduled")) or str(task.get("result") or "") == "blocking_surface"
+        effective_ttl_days = max(ttl_days, _RESOURCE_RECHECK_PROTECTED_TTL_DAYS) if protected else ttl_days
+        if age_days <= effective_ttl_days:
+            if protected and age_days > ttl_days:
+                preserved += 1
+            continue
+        try:
+            result = entity_manager.remove_entry(_TASK_ENTITY_TYPE, task_id)
+        except Exception:
+            continue
+        if isinstance(result, dict):
+            if result.get("success"):
+                deleted += 1
+        elif result:
+            deleted += 1
+
+    return {"scanned": scanned, "deleted": deleted, "preserved": preserved}
 
 
 class HousekeepMixin:
     """Mixin: режим дедупликации и очистки задач."""
 
+    @track_token_call
     def _do_housekeep(self):
         """Наведение порядка: дедупликация и очистка задач через LLM."""
         if self._task_stack is None:
@@ -215,25 +290,34 @@ class HousekeepMixin:
         except Exception as exc:
             log.warn("reflections", f"person_lifecycle_tick failed: {exc}")
 
-        # ── RG-7: graph lifecycle GC ──
+        # ── PII retention (ADR-0007 I10): просроченные сырые записи data/_pii ──
+        # PiiStore.get удаляет просроченное лениво, при чтении; запись, которую
+        # больше не читают, иначе лежала бы на диске сколько угодно. В лог и в
+        # активность идёт только число удалённых — ни значений, ни ссылок.
+        try:
+            pii_store = self._housekeep_pii_store()
+            if pii_store is not None:
+                purged_pii = int(pii_store.purge_expired() or 0)
+                if purged_pii:
+                    self._stats["pii_purged"] = (
+                        self._stats.get("pii_purged", 0) + purged_pii
+                    )
+                    self._push_activity(
+                        "housekeep_progress",
+                        f"PII retention: purged={purged_pii}",
+                        {"pii_purge": {"purged": purged_pii}},
+                    )
+        except Exception as exc:
+            log.warn("reflections", f"pii retention purge failed: {type(exc).__name__}")
+
+        # ── Shared lifecycle GC: control primitives and recipes ──
         try:
             from graph_lifecycle import sweep_inactive, sweep_tombstones
-            from surface_lifecycle import surface_lifecycle_tick
 
             sweep_summary: dict = {}
-            try:
-                surface_tick_summary = surface_lifecycle_tick(em)
-                if surface_tick_summary:
-                    sweep_summary["surfaces_tick"] = surface_tick_summary
-            except Exception as exc:
-                log.warn("reflections", f"surface_lifecycle_tick failed: {exc}")
             graph_targets = (
-                ("surfaces", "device_surface"),
-                ("surface_transitions", "device_surface"),
                 ("control_primitives", "control_primitive"),
                 ("recipes", "recipe"),
-                ("resource_nodes", "resource_node"),
-                ("resource_edges", "resource_edge"),
             )
             for entity_type, profile_name in graph_targets:
                 try:
@@ -261,25 +345,6 @@ class HousekeepMixin:
                 )
         except Exception as exc:
             log.warn("reflections", f"RG-7 lifecycle GC failed: {exc}")
-
-        # ── RG-7: cumulative verify outcome reporting ──
-        try:
-            verify_summary = build_rg7_verify_housekeep_summary(self._stats)
-            if verify_summary:
-                self._push_activity(
-                    "housekeep_progress",
-                    (
-                        f"RG-7 verify totals: runs={verify_summary['runs']}, "
-                        f"verified={verify_summary['verified']}, "
-                        f"drift={verify_summary['drift']}, "
-                        f"failed={verify_summary['failed']}, "
-                        f"skipped={verify_summary['skipped']}, "
-                        f"unsupported={verify_summary['unsupported']}"
-                    ),
-                    {"rg7_verify": verify_summary},
-                )
-        except Exception as exc:
-            log.warn("reflections", f"RG-7 verify summary failed: {exc}")
 
         # ── Mechanical: prune duplicate FAILED tasks by title ──
         # Если одна и та же задача провалилась многократно (например
@@ -550,3 +615,28 @@ class HousekeepMixin:
             self._stats["housekeep_runs"] += 1
             # Валидация пулов моделей вынесена в MechanicalScheduler
             # (см. engine._register_mechanical_jobs()).
+
+    def _housekeep_pii_store(self):
+        """Тот же PiiStore, куда пишут рантайм-писатели, или None.
+
+        Писатели (satellite_contacts_bridge, channel_manage,
+        recorded_action_importer) берут ``tools.pii_store`` — экземпляр
+        ``PiiStore(tools.data_root)`` из api/consciousness.py; движок получает
+        тот же ``tools`` как ``_tools_manager``. Если его ещё нет, чистится
+        ``{workspace}/_pii`` (workspace движка — тот же data_root), но только
+        когда каталог уже есть: housekeep его не создаёт.
+        """
+        tools = getattr(self, "_tools_manager", None)
+        store = getattr(tools, "pii_store", None)
+        if store is not None and callable(getattr(store, "purge_expired", None)):
+            return store
+        workspace = str(getattr(self, "workspace", "") or "")
+        if not workspace:
+            return None
+        from pathlib import Path
+
+        if not (Path(workspace) / "_pii").is_dir():
+            return None
+        from pii_store import PiiStore
+
+        return PiiStore(workspace)

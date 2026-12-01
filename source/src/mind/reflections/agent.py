@@ -21,6 +21,8 @@ from agent_base import (
     redirect_write_file_tool_calls, build_step_entry,
 )
 from agent_executor_v2 import AgentExecutor, AgentConfig
+from secret_args import redact_args
+from event_bus import ask_telemetry, telemetry_identity, ASK_RESULT, ASK_ERROR
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -101,7 +103,6 @@ _BG_SELECTOR_MODE_ALIASES = {
     "audit": "review",
     "context_process": "reflect",
     "knowledge_process": "learn",
-    "resource_learn": "learn",
     "self_review": "review",
 }
 
@@ -561,7 +562,13 @@ class AgentMixin:
                 parsed = redirect_write_file_tool_calls(parsed)
 
             # Push step marker
-            tool_names = [c["tool"] for c in parsed] if parsed else []
+            tool_names = []
+            for call in parsed or []:
+                try:
+                    identity = telemetry_identity(call["tool"], self._tools_manager)
+                    tool_names.append("ask_user" if identity.resolved == "ask_user" else call["tool"])
+                except ValueError:
+                    tool_names.append("tool telemetry identity unavailable")
             desc = (", ".join(tool_names) if tool_names
                     else (display[:120] if display else ""))
             self._push_activity(
@@ -580,6 +587,13 @@ class AgentMixin:
 
         # ── Bridge: tool function ─────────────────────────────
         def tool_fn(name, args):
+            try:
+                identity = telemetry_identity(name, self._tools_manager)
+                projection = ask_telemetry(name, identity=identity)
+            except ValueError:
+                log.warn("reflections", "tool telemetry identity unavailable")
+                return {"success": False, "error": "tool telemetry identity unavailable"}
+            telemetry_name = "ask_user" if projection else name
             # Auto-fix: missing name in plugin_edit/source/remove
             if name in ("plugin_edit", "plugin_source", "plugin_remove"):
                 call_name = args.get("name", "").strip()
@@ -609,7 +623,7 @@ class AgentMixin:
                     and name in self._tools_manager._registry):
                 whitelist.add(name)
                 log.ok("reflections",
-                       f"🔧 {name} динамически добавлен в whitelist")
+                       f"🔧 {telemetry_name} динамически добавлен в whitelist")
 
             # Whitelist check
             if name not in whitelist:
@@ -626,34 +640,41 @@ class AgentMixin:
                         "(запускает run() всех плагинов, вешает процесс).")
                 else:
                     err = (
-                        f"Инструмент '{name}' запрещён в фоновом режиме. "
+                        f"Инструмент '{telemetry_name}' запрещён в фоновом режиме. "
                         f"Используй другой или дай отчёт.")
                 log.warn("reflections",
-                         f"⛔ {name} запрещён в фоновом режиме")
-                _safe_print(f"    \033[93m⛔\033[0m {name} — запрещён")
+                         f"⛔ {telemetry_name} запрещён в фоновом режиме")
+                _safe_print(f"    \033[93m⛔\033[0m {telemetry_name} — запрещён")
                 return {"success": False, "error": err}
 
-            # Log
-            log.action("reflections", f"▶ {name}",
-                        json.dumps(args, ensure_ascii=False)[:60])
-            _safe_print(f"    \033[90m▶ {name}\033[0m", end="")
-            args_str = json.dumps(args, ensure_ascii=False)
+            # Log. Журнал, лента активности и data.steps записи ленты
+            # получают копию из redact_args (ARCH-1092 §«Второй контур»);
+            # инструмент ниже вызывается с сырым args.
+            safe_args = projection["args"] if projection else redact_args(args)
+            log.action("reflections", f"▶ {telemetry_name}",
+                        json.dumps(safe_args, ensure_ascii=False,
+                                   default=str)[:60])
+            _safe_print(f"    \033[90m▶ {telemetry_name}\033[0m", end="")
+            args_str = json.dumps(safe_args, ensure_ascii=False, default=str)
             self._push_activity(
                 "task_tool_call",
-                f"🔧 {name}", {"tool": name, "args": args_str})
+                f"🔧 {telemetry_name}", {"tool": telemetry_name, "args": args_str})
 
             # Execute (timeout handled by AgentExecutor via tool_timeout)
             result = self._tools_manager.call(name, **args)
-            result_str = serialize_result(result)
+            result_str = ASK_RESULT if projection else serialize_result(result)
+            supplied_ok = result.get("success") if isinstance(result, dict) else None
+            ask_status = {"success": supplied_ok} if type(supplied_ok) is bool else {}
 
             # Log result
             if is_error_result(result):
                 error_text = result.get('error', '')
-                _safe_print(f" \033[91m✗\033[0m {error_text[:60]}")
+                safe_error = ASK_ERROR if projection else error_text
+                _safe_print(f" \033[91m✗\033[0m {safe_error[:60]}")
                 self._push_activity(
                     "task_tool_result",
-                    f"✗ {name}: {error_text}",
-                    {"tool": name, "success": False, "error": error_text})
+                    f"✗ {telemetry_name}: {safe_error}",
+                    {"tool": telemetry_name, **(ask_status if projection else {"success": False}), "error": safe_error})
 
                 # Error help → queued for next LLM call
                 help_hint = self._get_tool_error_help(
@@ -667,14 +688,16 @@ class AgentMixin:
                 _safe_print(" \033[92m✓\033[0m")
                 self._push_activity(
                     "task_tool_result",
-                    f"✓ {name}",
-                    {"tool": name, "success": True,
+                    f"✓ {telemetry_name}",
+                    {"tool": telemetry_name, **(ask_status if projection else {"success": True}),
                      "preview": result_str[:200]})
 
             # Step log accumulator
-            state["steps_log"].append(
-                build_step_entry(state["step"], name, args_str,
-                                 result, result_str))
+            entry = build_step_entry(state["step"], telemetry_name, args_str,
+                                     ask_status if projection else result, result_str)
+            if projection and "success" not in ask_status:
+                entry.pop("success", None)
+            state["steps_log"].append(entry)
 
             return result
 
@@ -917,6 +940,14 @@ class AgentMixin:
               and "consecutive errors" in agent_result.error):
             last_tool = (agent_result.tools_used[-1]
                          if agent_result.tools_used else "?")
+            # Executor history retains execution aliases. Project the diagnostic
+            # before task mode exports this reason to its durable/feed sinks.
+            try:
+                identity = telemetry_identity(last_tool, self._tools_manager)
+                if ask_telemetry(last_tool, identity=identity):
+                    last_tool = "ask_user"
+            except ValueError:
+                last_tool = "?"
             self._task_abort_reason = (
                 f"Последовательные ошибки в {last_tool}")
             log.warn("reflections", agent_result.error)

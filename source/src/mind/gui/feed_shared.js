@@ -4,12 +4,12 @@
  * This file is THE canonical source for feed icons, labels, and rendering helpers.
  * It is shared across three projects:
  *   1. Main Koan GUI   — source/src/mind/gui/feed_shared.js (canonical)
- *   2. Satellite widget — ai_koan_satellite/app/src/main/assets/feed_shared.js (copy)
- *   3. Relay web UI     — ai_sangha_relay/src/web/feed_shared.js (copy)
+ *   2. Satellite widget — koan-satellite/app/src/main/assets/feed_shared.js (copy)
+ *   3. Relay web UI     — koan-relay/src/web/feed_shared.js (copy)
  *
  * Sync:
- *   - Relay: ai_sangha_relay/scripts/sync_primary_feed_ui.ps1
- *   - Satellite: ai_koan_satellite/scripts/sync_web_ui_from_primary.ps1
+ *   - Relay: koan-relay/scripts/sync_primary_feed_ui.ps1
+ *   - Satellite: koan-satellite/scripts/sync_web_ui_from_primary.ps1
  * Run the consumer script in -Check mode before deploy/build to catch drift.
  */
 
@@ -25,31 +25,31 @@ if (typeof esc === 'undefined') {
  *  FEED TYPE ICONS
  * ═══════════════════════════════════════════════════ */
 var _FEED_ICONS_DEFAULT = {
-    default:'📌',
-    user_message:'👤', koan_response:'🧠',
-    reflection:'💭', reflection_live:'💭',
-    task_started:'📋', task_done:'✅', task_failed:'❌', task_aborted:'🚫',
-    task_reviewing:'🔍', task_paused:'⏸️', task_created:'📋',
-    plan_review:'📋', task_discovery_done:'🔭', plan_generated:'🗺️',
-    skill_learned:'🧠',
-    review_created:'🔍', review_done:'🔍', review_live:'🔍',
-    user_request:'❓', system:'⚙️',
-    housekeep:'🧹', housekeep_live:'🧹',
-    audit_done:'🔍', audit_live:'🔍',
-    rebalance_live:'⚖️', rebalance_done:'⚖️',
-    context_process_live:'📝', context_process_done:'📝',
-    insight_saved:'💡',
-    user_task_created:'📋', user_answer:'💬',
-    task_deleted:'🗑️',
-    reflection_approved:'✅', reflection_rejected:'❌',
-    learn_start:'📚', learn_done:'📚', learn_live:'📚', learn_fail:'📚',
-    digest_live:'📋', digest_done:'📋',
-    research_started:'🧭', strategy_started:'🧠',
-    resource_check:'🌐', resource_connect:'🔓',
-    resource_login_step:'🤖', resource_login_failed:'❌', resource_login_notify:'🔔',
-    self_review_live:'🔎', self_review_done:'🔎',
-    strategy_live:'🎯', monitor_live:'📡',
-    command_result:'📋', channel_message:'💬', screenshot:'📸'
+    default:'mark-dot',
+    user_message:'mark-person', koan_response:'mark-circle',
+    reflection:'mark-circle', reflection_live:'mark-circle',
+    task_started:'mark-square', task_done:'mark-dot', task_failed:'mark-diamond', task_aborted:'mark-line',
+    task_reviewing:'mark-circle', task_paused:'mark-line', task_created:'mark-square',
+    plan_review:'mark-square', task_discovery_done:'mark-diamond', plan_generated:'mark-square',
+    skill_learned:'mark-circle',
+    review_created:'mark-circle', review_done:'mark-circle', review_live:'mark-circle',
+    user_request:'mark-diamond', system:'mark-settings',
+    housekeep:'mark-settings', housekeep_live:'mark-settings',
+    audit_done:'mark-circle', audit_live:'mark-circle',
+    rebalance_live:'mark-diamond', rebalance_done:'mark-diamond',
+    context_process_live:'mark-square', context_process_done:'mark-square',
+    insight_saved:'mark-diamond',
+    user_task_created:'mark-square', user_answer:'mark-circle',
+    task_deleted:'mark-line',
+    reflection_approved:'mark-dot', reflection_rejected:'mark-diamond',
+    learn_start:'mark-square', learn_done:'mark-square', learn_live:'mark-square', learn_fail:'mark-square',
+    digest_live:'mark-square', digest_done:'mark-square',
+    research_started:'mark-diamond', strategy_started:'mark-circle',
+    resource_check:'mark-circle', resource_connect:'mark-device',
+    resource_login_step:'mark-settings', resource_login_failed:'mark-diamond', resource_login_notify:'mark-dot',
+    self_review_live:'mark-circle', self_review_done:'mark-circle',
+    strategy_live:'mark-diamond', monitor_live:'mark-device',
+    command_result:'mark-square', channel_message:'mark-circle', screenshot:'mark-square'
 };
 
 /* ═══════════════════════════════════════════════════
@@ -88,22 +88,22 @@ var _FEED_LABELS_DEFAULT = {
  * ═══════════════════════════════════════════════════ */
 var _FEED_SOURCE_LABELS_DEFAULT = {
     mcp: '🔌 MCP', api: '⚡ API', mobile: '📱 Mobile',
-    telegram: '✈️ Telegram', webhook: '🔗 Webhook'
+    telegram: '✈️ Telegram', webhook: '🔗 Webhook', minichat: '💬 Миничат'
 };
 
 /* ═══════════════════════════════════════════════════
  *  CONTEXT ICONS — for chain/context chips in meta row
  * ═══════════════════════════════════════════════════ */
 var _FEED_CTX_ICONS_DEFAULT = {
-    feed:'↩', task:'📋', reflection:'💭', review:'🔍', resource:'🌐',
-    file:'📄', url:'🔗', skill:'🧠', text:'📝', image:'🖼️',
-    entity:'📦', screenshot:'📸', request:'❓'
+    feed:'mark-line', task:'mark-square', reflection:'mark-circle', review:'mark-circle', resource:'mark-circle',
+    file:'mark-square', url:'mark-line', skill:'mark-circle', text:'mark-square', image:'mark-square',
+    entity:'mark-square', screenshot:'mark-square', request:'mark-diamond'
 };
 
-var FEED_ICONS = Object.assign({}, _FEED_ICONS_DEFAULT);
+var FEED_ICONS = _feedCatalogMarks(_FEED_ICONS_DEFAULT);
 var FEED_LABELS = Object.assign({}, _FEED_LABELS_DEFAULT);
 var FEED_SOURCE_LABELS = Object.assign({}, _FEED_SOURCE_LABELS_DEFAULT);
-var FEED_CTX_ICONS = Object.assign({}, _FEED_CTX_ICONS_DEFAULT);
+var FEED_CTX_ICONS = _feedCatalogMarks(_FEED_CTX_ICONS_DEFAULT);
 
 function _feedUiIsObject(value) {
     return !!value && typeof value === 'object' && !Array.isArray(value);
@@ -258,18 +258,36 @@ function _feedLlmLabel(key, fallback) {
     return labels[key] || fallback;
 }
 
+// Catalog icons are decorative trusted markup; never interpret message/user icons here.
+// Keep this adapter self-contained: feed_widget loads this file before utils.js.
+function _feedCatalogMark(icon) {
+    var family = typeof icon === 'string' && /^(mark-(?:square|circle|person|line|device|settings|dot|diamond))$/.test(icon)
+        ? icon : 'mark-square';
+    return '<span class="mark ' + family + '" aria-hidden="true"></span>';
+}
+
+function _feedCatalogMarks(catalog) {
+    var result = {};
+    for (var key in catalog) {
+        if (Object.prototype.hasOwnProperty.call(catalog, key)) {
+            result[key] = _feedCatalogMark(catalog[key]);
+        }
+    }
+    return result;
+}
+
 function _feedApplyEnumCatalog(component) {
-    FEED_ICONS = Object.assign({}, _FEED_ICONS_DEFAULT);
+    FEED_ICONS = _feedCatalogMarks(_FEED_ICONS_DEFAULT);
     FEED_LABELS = Object.assign({}, _FEED_LABELS_DEFAULT);
     FEED_SOURCE_LABELS = Object.assign({}, _FEED_SOURCE_LABELS_DEFAULT);
-    FEED_CTX_ICONS = Object.assign({}, _FEED_CTX_ICONS_DEFAULT);
+    FEED_CTX_ICONS = _feedCatalogMarks(_FEED_CTX_ICONS_DEFAULT);
     if (!component || typeof component !== 'object') return;
 
     var types = component.types || {};
     for (var typeId in types) {
         if (!types.hasOwnProperty(typeId)) continue;
         var typeCfg = types[typeId] || {};
-        if (typeCfg.icon) FEED_ICONS[typeId] = typeCfg.icon;
+        if (typeCfg.icon) FEED_ICONS[typeId] = _feedCatalogMark(typeCfg.icon);
         if (typeCfg.label) FEED_LABELS[typeId] = typeCfg.label;
     }
 
@@ -284,7 +302,7 @@ function _feedApplyEnumCatalog(component) {
     for (var contextId in contexts) {
         if (!contexts.hasOwnProperty(contextId)) continue;
         var contextCfg = contexts[contextId] || {};
-        if (contextCfg.icon) FEED_CTX_ICONS[contextId] = contextCfg.icon;
+        if (contextCfg.icon) FEED_CTX_ICONS[contextId] = _feedCatalogMark(contextCfg.icon);
     }
 }
 
@@ -346,7 +364,7 @@ function feedTogStep(id) {
 /** Toggle LLM prompt detail */
 function feedTogLlm(id) {
     var det = document.getElementById(id + '_det');
-    if (det) det.style.display = (det.style.display === 'none') ? 'block' : 'none';
+    if (det) det.hidden = !det.hidden;
 }
 
 /** Toggle entity data section */
@@ -354,8 +372,8 @@ function feedTogEd(id) {
     var wrap = document.getElementById(id + '_ed');
     if (!wrap) return;
     var btn = wrap.previousElementSibling;
-    var hidden = wrap.style.display === 'none' || !wrap.style.display;
-    wrap.style.display = hidden ? 'block' : 'none';
+    var hidden = wrap.hidden;
+    wrap.hidden = !hidden;
     if (btn) btn.classList.toggle('expanded', hidden);
 }
 
@@ -426,7 +444,7 @@ function feedRenderStep(s, uid) {
     }
     if (s.vision_response) {
         var vr = typeof s.vision_response === 'string' ? s.vision_response : JSON.stringify(s.vision_response);
-        h += '<div class="act-result" style="color:var(--purple)">' + esc(vr.substring(0, 300)) + '</div>';
+        h += '<div class="act-result feed-shared-vision">' + esc(vr.substring(0, 300)) + '</div>';
     }
     h += '</div></div>';
     return h;
@@ -482,7 +500,7 @@ function feedRenderLlm(item, data, uid) {
     if (fullPrompt) h += '<span class="llm-hint">' + esc(llmCfg.expand_hint || '▼ промпт') + '</span>';
     h += '</div>';
     if (fullPrompt) {
-        h += '<div class="llm-detail" id="' + uid + '_det" style="display:none">';
+        h += '<div class="llm-detail feed-shared-prompt" id="' + uid + '_det" hidden>';
         h += '<pre class="llm-pre">' + esc(fullPrompt) + '</pre></div>';
     }
     return h;
@@ -503,16 +521,16 @@ function feedRenderEd(data, uid) {
     }
     if (!keys.length) return '';
 
-    var h = '<button class="fe-coltog" onclick="feedTogEd(\'' + uid + '\')" style="font-size:11px;color:var(--text-faint)">';
+    var h = '<button class="fe-coltog feed-shared-data-toggle" onclick="feedTogEd(\'' + uid + '\')">';
     h += '<span>▼</span> ' + esc(collapseCfg.fields_label || 'Данные') + ' (' + keys.length + ' ' + esc(collapseCfg.fields_suffix || 'полей') + ')</button>';
-    h += '<div class="fe-edata" id="' + uid + '_ed" style="display:none">';
+    h += '<div class="fe-edata feed-shared-data" id="' + uid + '_ed" hidden>';
     for (var i = 0; i < keys.length; i++) {
         var key = keys[i], val = data[key];
         var vs = typeof val === 'string' ? val : JSON.stringify(val, null, 2);
         if (vs.length > 300) {
-            h += '<div class="ed-row" style="flex-direction:column;gap:2px">';
+            h += '<div class="ed-row feed-shared-long-row">';
             h += '<span class="ed-key">' + esc(key) + '</span>';
-            h += '<span class="ed-val" style="max-height:100px;overflow:hidden">' + esc(vs.substring(0, 300)) + '…</span></div>';
+            h += '<span class="ed-val feed-shared-long-value">' + esc(vs.substring(0, 300)) + '…</span></div>';
         } else {
             h += '<div class="ed-row"><span class="ed-key">' + esc(key) + '</span><span class="ed-val">' + esc(vs) + '</span></div>';
         }

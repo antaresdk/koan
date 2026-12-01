@@ -1,6 +1,6 @@
 """Computer Control Layer (CCL) — единый runtime для observe→act→verify→recover.
 
-Partial implementation: runtime, verifier, route_selector, recovery (см. compass/system/layers.md).
+Partial implementation: runtime, verifier, route_selector, recovery (см. docs/system/layers.md).
 
 Слой переиспользует существующие actuator-ы (`device_click`, `clipboard`,
 `browser plugin`, Satellite) и sensor-ы (`active_window_get`, `smart_look`),

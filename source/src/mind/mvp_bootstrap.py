@@ -111,7 +111,13 @@ def bootstrap_minimal(em: Any) -> dict[str, Any]:
 
 
 def build_runtime(**kwargs: Any) -> MVPRuntime:
-    """Compatibility shim: the runtime lives in mvp_runtime.MVPRuntime."""
+    """Compatibility shim: the runtime lives in mvp_runtime.MVPRuntime.
+
+    The runtime the core builds reads its own koan folder: user_location answers from graph.where.
+    """
+    if "koan_root" not in kwargs:
+        from body_bridge import koan_root
+        kwargs["koan_root"] = koan_root()
     return MVPRuntime(**kwargs)
 
 

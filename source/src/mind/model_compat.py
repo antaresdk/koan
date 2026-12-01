@@ -27,6 +27,9 @@ DEFAULT_COMPAT: Dict[str, Any] = {
     "native_tool_calls": True,
     # Модель поддерживает vision (изображения)
     "supports_vision": False,
+    # Ход мысли — отдельным полем: ответом считается только content,
+    # а не "content, иначе thinking" на каждом чанке
+    "separate_thinking": False,
 }
 
 # Паттерны имён моделей с поддержкой vision
@@ -192,6 +195,13 @@ def infer_model_compat(model: str, explicit: Optional[Dict[str, Any]] = None,
         compat["include_thinking_in_display"] = True
         compat["strip_think_tags"] = False
 
+    # DeepSeek официального API: мышление включено по умолчанию, ход мысли идёт
+    # отдельным reasoning_content и в ответ и в чат попадать не должен
+    if any(k in m for k in ("deepseek-flash", "deepseek-v4")):
+        compat["include_thinking_in_display"] = False
+        compat["strip_think_tags"] = False
+        compat["separate_thinking"] = True
+
     # OpenRouter models (Claude, MiMo, Solar, etc.) — cloud, no <think> tags
     if any(k in m for k in ("anthropic/", "claude", "xiaomi/", "mimo", "upstage/", "solar")):
         compat["include_thinking_in_display"] = True
@@ -217,10 +227,37 @@ def infer_model_compat(model: str, explicit: Optional[Dict[str, Any]] = None,
     return compat
 
 
+# Профили моделей, которые поставляются с проектом. Здесь только провайдер,
+# адрес и параметры — никаких ключей. Ключ живёт в зашифрованном vault машины
+# (credentials.py), поэтому профиль можно версионировать, а секрет — нет.
+SHIPPED_MODEL_PROFILES: Dict[str, Dict[str, Any]] = {
+    "openrouter/free": {
+        "model": "openrouter/free",
+        "provider": "openai_compat",
+        "cloud_name": "openrouter",
+        "cloud_base_url": "https://openrouter.ai/api/v1",
+        "api_key": "",
+        "folder_id": "",
+        "options": {"max_tokens": 4096, "temperature": 0.4},
+        "compat": {
+            "include_thinking_in_display": True,
+            "prefer_thinking_for_machine": False,
+            "strip_think_tags": True,
+            "native_tool_calls": True,
+            "supports_vision": False,
+        },
+        "updated_at": "2026-12-01T00:00:00Z",
+    },
+}
+
+
 def ensure_model_profiles(config: Dict[str, Any]) -> Dict[str, Any]:
     """Гарантировать структуру model_profiles в конфиге."""
     if "model_profiles" not in config or not isinstance(config.get("model_profiles"), dict):
         config["model_profiles"] = {}
+
+    for profile_key, profile in SHIPPED_MODEL_PROFILES.items():
+        config["model_profiles"].setdefault(profile_key, deepcopy(profile))
 
     model = config.get("model", "")
     options = config.get("options", {}) or {}
@@ -319,13 +356,19 @@ def extract_generate_parts(chunk: Dict[str, Any], compat: Optional[Dict[str, Any
     response_text = (chunk or {}).get("response", "") or ""
     thinking_text = (chunk or {}).get("thinking", "") or ""
 
+    separate = compat.get("separate_thinking", False)
+
     if compat.get("include_thinking_in_display", True):
         display_text = f"{thinking_text}{response_text}"
+    elif separate:
+        display_text = response_text
     else:
         display_text = response_text or thinking_text
 
     if compat.get("prefer_thinking_for_machine", False):
         machine_text = thinking_text or response_text
+    elif separate:
+        machine_text = response_text
     else:
         machine_text = response_text or thinking_text
 
@@ -338,13 +381,19 @@ def extract_chat_parts(message: Dict[str, Any], compat: Optional[Dict[str, Any]]
     content_text = (message or {}).get("content", "") or ""
     thinking_text = (message or {}).get("thinking", "") or ""
 
+    separate = compat.get("separate_thinking", False)
+
     if compat.get("include_thinking_in_display", True):
         display_text = f"{thinking_text}{content_text}"
+    elif separate:
+        display_text = content_text
     else:
         display_text = content_text or thinking_text
 
     if compat.get("prefer_thinking_for_machine", False):
         machine_text = thinking_text or content_text
+    elif separate:
+        machine_text = content_text
     else:
         machine_text = content_text or thinking_text
 

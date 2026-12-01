@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Ключ ответов · Koan</title>
+  <link rel="stylesheet" href="/css/calibration.css">
+  <script src="/js/calibration.js" defer></script>
+</head>
+<body>
+  <main>
+    <a href="/">Koan</a>
+    <h1>Ключ ответов</h1>
+    <label>Что проверяем
+      <select id="kind">
+        <option value="pair_correct">Кадр и данные интерфейса</option>
+        <option value="same_container">Один контейнер</option>
+        <option value="same_account">Одна учётная запись</option>
+        <option value="same_state">Одно состояние</option>
+        <option value="app_type">Тип приложения</option>
+      </select>
+    </label>
+    <p id="status" role="status"></p>
+    <section id="item" hidden>
+      <p id="decision"></p>
+      <div class="frames">
+        <img id="frame" alt="Кадр проверяемого наблюдения">
+        <img hidden id="reference" alt="Кадр для сравнения с наблюдением">
+        <section id="uia" hidden>
+          <h2>Видимые строки интерфейса (UIA)</h2>
+          <ol id="uia-rows"></ol>
+        </section>
+      </div>
+      <div role="group" aria-label="Ответ владельца">
+        <button type="button" data-label="true" disabled>Да</button>
+        <button type="button" data-label="false" disabled>Нет</button>
+        <button type="button" data-label="skip" disabled>Пропустить</button>
+      </div>
+    </section>
+    <section id="analytics" hidden>
+      <h2>Проверка порога</h2>
+      <p id="policy"></p>
+      <button type="button" id="report">Показать отчёт</button>
+      <button type="button" id="propose">Сформировать черновик</button>
+      <div id="result" aria-live="polite"></div>
+    </section>
+  </main>
+</body>
+</html>

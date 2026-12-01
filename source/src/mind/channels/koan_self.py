@@ -6,8 +6,10 @@ read from ``chat_store`` (types ``user_message`` / ``koan_response``)
 and presented in the ``channel_message`` shape expected by the new
 messenger UI.
 
-The existing agent loop (`agent_service.agent_loop`) is NOT touched —
-outgoing user messages continue to flow through `/api/chat`. This
+The agent loop that used to live in `agent_service.agent_loop` (removed
+in b756829) is NOT touched by this adapter — outgoing user messages
+continue to flow through `/api/chat` (today: `gui_server.py:2044`
+`_h_chat` -> queue -> `executor.py:676` `_execute_react_loop`). This
 adapter only provides:
 
 1. ``ensure_channel(store)`` — make sure ``koan:self`` exists in

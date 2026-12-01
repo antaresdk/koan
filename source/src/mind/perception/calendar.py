@@ -52,12 +52,12 @@ class CalendarProcessor:
     def __init__(
         self,
         *,
-        signal_window,
+        on_calendar_event,
         fetch_fn: Callable[[], Iterable[dict[str, Any]]],
         imminent_window_sec: float = DEFAULT_IMMINENT_WINDOW_SEC,
         source_device_id: str = "host",
     ) -> None:
-        self._sw = signal_window
+        self._deliver = on_calendar_event
         self._fetch_fn = fetch_fn
         self._imminent_window = float(imminent_window_sec)
         self._device_id = source_device_id
@@ -66,7 +66,24 @@ class CalendarProcessor:
 
     # ── public API ──
 
-    def scan_once(self, *, now_ts: float) -> CalendarScanResult:
+    def scan_once(self, *, now_ts):
+        from copy import deepcopy
+        attributes = ("_snapshots", "_baseline_done", "_state", "_seen", "_scan_count")
+        saved = {key: deepcopy(getattr(self, key)) for key in attributes if hasattr(self, key)}
+        delivery_ts = getattr(self, "_pending_scan_ts", None)
+        if delivery_ts is None:
+            delivery_ts = now_ts
+        self._pending_scan_ts = delivery_ts
+        try:
+            result = self._scan_once(now_ts=delivery_ts)
+            self._pending_scan_ts = None
+            return result
+        except Exception:
+            for key, value in saved.items():
+                setattr(self, key, value)
+            raise
+
+    def _scan_once(self, *, now_ts: float) -> CalendarScanResult:
         try:
             rows = list(self._fetch_fn() or [])
         except Exception:
@@ -208,8 +225,8 @@ class CalendarProcessor:
         location: str,
         start_ts: float,
     ) -> Optional[str]:
-        if self._sw is None:
-            return None
+        if self._deliver is None:
+            raise RuntimeError("canonical importer unavailable")
         payload: dict[str, Any] = {
             "event_type": event_type,
             "calendar_event_id": ev_id,
@@ -226,17 +243,10 @@ class CalendarProcessor:
                 payload["end_ts"] = float(row["end_ts"])
             except (TypeError, ValueError):
                 pass
-        try:
-            ev = self._sw.write(
-                kind="external_signal",
-                ts=ts,
-                source_device_id=self._device_id,
-                payload=payload,
-                provenance={"source": "calendar_processor"},
-            )
-            return getattr(ev, "signal_id", None)
-        except Exception:
-            return None
+        delivery_id = self._deliver(payload, ts=ts, device_id=self._device_id)
+        if not delivery_id:
+            raise RuntimeError("canonical import failed")
+        return str(delivery_id)
 
     @staticmethod
     def _truncate(value: Any, limit: int) -> str:

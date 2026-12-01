@@ -1,6 +1,6 @@
 """intent_orchestrator.py — RG-6: end-to-end intent execution.
 
-Связывает intent_matcher → access_ranker → graph_planner → recipe_executor
+Связывает intent_matcher → access_ranker → маршрут общего графа → recipe_executor
 в единый pipeline. Тонкий слой поверх готовых модулей: НЕ дублирует их
 логику, только склеивает.
 
@@ -11,11 +11,19 @@
   - match    → если нет кандидатов, fail("match")
   - rank     → если access_points пустые, fallback на capability.recipe_refs
                напрямую (zero-hop plan)
-  - plan     → если no_path, fallback на capability.recipe_refs[0]
-               (single-step direct recipe)
+  - plan     → без пути рецепт идёт напрямую (capability.recipe_refs[0]);
+               маршрут общего графа, если он есть, должен быть исполним
   - execute  → success/fail по RecipeRunReport
 
 Все fallback'и пишутся в IntentResult.report["fallbacks"] для диагностики.
+
+Путь (ГР-11, П7) ищется в общем графе ресурсов: `route_to` ведёт от экрана, который
+последним назвал graph.where, к экрану нужного вида (`graph_route_to`). Рецепт
+запускается, только если маршрут исполним или идти никуда не надо; где глаза ничего
+не назвали, ничего не запускается (I-0425). Без общего графа пути нет: рецепт идёт
+напрямую, как прежде при неизвестном месте; старый граф не читается (ГР-13).
+Исполняет по-прежнему recipe_executor, каждый шаг проходит одобрение ControlRuntime
+(K-0218).
 """
 from __future__ import annotations
 
@@ -26,7 +34,6 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
 from access_ranker import StatusProviderFn, rank_access_points
 from capability_registry import CapabilityRegistry
 from contracts.context_packet import TargetRef
-from graph_planner import PlanResult, plan_path
 from intent_interpreter import interpret_channel_send_intent
 from intent_matcher import EncoderFn, match
 from recipe_executor import ExecutorResolver, RecipeRunReport, execute_recipe
@@ -34,6 +41,9 @@ from recipe_executor import ExecutorResolver, RecipeRunReport, execute_recipe
 
 _CAP_ENTITY_TYPE = "resource_capabilities"
 _AP_ENTITY_TYPE = "access_points"
+
+# Маршрут к экрану одного из видов: ответ graph_read.route_to_kind или None без общего графа.
+RouteToFn = Callable[[List[str]], Optional[Dict[str, Any]]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,6 +128,31 @@ def _filter_access_points(em: Any,
     return out
 
 
+def graph_route_to(root: Any) -> Optional[RouteToFn]:
+    """П7: маршрут по общему графу корня koan от экрана, где глаза сейчас.
+
+    Граф и ответ глаз читаются при вызове, не при сборке. Ответ старше порога или
+    не узнанный экран — это незнание места: маршрут отказывает (I-0425).
+    """
+    if root is None:
+        return None
+
+    def route_to(kinds: List[str]) -> Optional[Dict[str, Any]]:
+        import body_bridge
+        try:
+            reader = body_bridge.graph_reader(root, general_only=True)
+        except Exception:
+            return {"success": False, "reason": "graph_unreadable", "steps": [],
+                    "executable": False, "via_launcher": False, "target": None}
+        if reader is None:
+            return None
+        where = body_bridge.where_now(root) or {}
+        known = where.get("outcome") == "known" and not where.get("stale")
+        return reader.route_to_kind(where.get("node") if known else None, list(kinds))
+
+    return route_to
+
+
 def execute_intent(em: Any,
                    query: str,
                    *,
@@ -125,7 +160,8 @@ def execute_intent(em: Any,
                    encoder: Optional[EncoderFn] = None,
                    status_provider: Optional[StatusProviderFn] = None,
                    dry_run: bool = False,
-                   runtime_args: Optional[Dict[str, Any]] = None
+                   runtime_args: Optional[Dict[str, Any]] = None,
+                   route_to: Optional[RouteToFn] = None
                    ) -> IntentResult:
     """End-to-end intent execution через граф."""
     fallbacks: List[str] = []
@@ -153,17 +189,11 @@ def execute_intent(em: Any,
     target_filter = dict(cap_data.get("target_node_filter") or {})
     available_aps = _filter_access_points(em, target_filter)
     chosen_ap_id = ""
-    chosen_ap: Optional[Dict[str, Any]] = None
     if available_aps:
         ranked = rank_access_points(cap_data, available_aps,
                                     status_provider=status_provider)
         if ranked:
             chosen_ap_id = ranked[0].access_point_id
-            for ap in available_aps:
-                if (ap.get("data") or {}).get("access_point_id") == chosen_ap_id \
-                   or ap.get("id") == chosen_ap_id:
-                    chosen_ap = ap
-                    break
             extra["ranked_top_score"] = ranked[0].score
         else:
             fallbacks.append("rank_returned_empty")
@@ -173,30 +203,25 @@ def execute_intent(em: Any,
     # ── 3. Plan path (best-effort) ──
     recipe_ids = [str(r) for r in (cap_data.get("recipe_refs") or []) if r]
     chosen_recipe_id = ""
-    plan_result: Optional[PlanResult] = None
-    from_surface_id = ""
-    if chosen_ap is not None:
-        ap_data = chosen_ap.get("data") or {}
-        from_surface_id = str(ap_data.get("current_surface_id") or
-                              ap_data.get("surface_id") or "")
     start_surface_kinds = list(cap_data.get("start_surface_kinds") or [])
+    route: Optional[Dict[str, Any]] = None
+    if start_surface_kinds and route_to is not None:
+        route = route_to(start_surface_kinds)
 
-    if from_surface_id and start_surface_kinds:
-        # Пробуем найти путь к первой подходящей kind.
-        for kind in start_surface_kinds:
-            plan_result = plan_path(
-                em,
-                from_surface_id=from_surface_id,
-                to_surface_kind=kind,
-            )
-            if plan_result.success:
-                break
-        if plan_result is not None and plan_result.success and plan_result.steps:
-            extra["plan_cost"] = plan_result.total_cost
-        else:
-            fallbacks.append(
-                f"plan_failed:{plan_result.reason if plan_result else 'no_plan'}"
-            )
+    if route is not None:
+        # П7: путь из общего графа ресурсов; тексты экрана в него не попадают (I-0414).
+        extra["graph_route"] = {
+            "reason": route.get("reason"),
+            "target": route.get("target"),
+            "graph": route.get("graph"),
+            "steps": len(route.get("steps") or []),
+            "executable": bool(route.get("executable")),
+            "via_launcher": bool(route.get("via_launcher")),
+        }
+        if not route.get("success"):
+            fallbacks.append(f"plan_failed:{route.get('reason') or 'no_route'}")
+    elif start_surface_kinds:
+        fallbacks.append("no_general_graph")
 
     # ── 4. Pick recipe ──
     if not recipe_ids:
@@ -210,8 +235,16 @@ def execute_intent(em: Any,
         )
     chosen_recipe_id = recipe_ids[0]
 
-    if plan_result is None or not plan_result.success or not plan_result.steps:
+    plan_steps = len(route.get("steps") or []) if route is not None and route.get("success") else 0
+    if not plan_steps:
         fallbacks.append("used_direct_recipe")
+
+    if route is not None and not (route.get("success") and (route.get("executable") or not plan_steps)):
+        # Рецепт идёт, только если путь исполним по общему графу или идти некуда.
+        reason = "graph_route_not_executable" if route.get("success") else str(route.get("reason") or "no_route")
+        return IntentResult(False, failed_at="plan", capability_id=best.capability_id,
+                            access_point_id=chosen_ap_id, recipe_id=chosen_recipe_id,
+                            reason=reason, fallbacks=fallbacks, extra=extra)
 
     # ── 5. Execute ──
     if dry_run:
@@ -220,7 +253,7 @@ def execute_intent(em: Any,
             capability_id=best.capability_id,
             matched_alias=best.matched_alias,
             access_point_id=chosen_ap_id,
-            plan_steps=len(plan_result.steps) if plan_result else 0,
+            plan_steps=plan_steps,
             recipe_id=chosen_recipe_id,
             reason="dry_run",
             fallbacks=fallbacks, extra=extra,
@@ -237,7 +270,7 @@ def execute_intent(em: Any,
             capability_id=best.capability_id,
             matched_alias=best.matched_alias,
             access_point_id=chosen_ap_id,
-            plan_steps=len(plan_result.steps) if plan_result else 0,
+            plan_steps=plan_steps,
             recipe_id=chosen_recipe_id,
             recipe_report=report,
             reason="executed",
@@ -248,7 +281,7 @@ def execute_intent(em: Any,
         capability_id=best.capability_id,
         matched_alias=best.matched_alias,
         access_point_id=chosen_ap_id,
-        plan_steps=len(plan_result.steps) if plan_result else 0,
+        plan_steps=plan_steps,
         recipe_id=chosen_recipe_id,
         recipe_report=report,
         reason=report.reason or "recipe_failed",
@@ -298,6 +331,13 @@ def resolve_mvp_intent(
         return MVPIntent(
             capability_id="check_email",
             target=TargetRef("mailbox", "primary"),
+            intent_summary=normalized,
+        )
+    if any(token in lowered for token in ("где я", "что я делаю", "where am i", "what am i doing", "user location", "моё местоположение")):
+        runtime_registry.require_spec("user_location")
+        return MVPIntent(
+            capability_id="user_location",
+            target=TargetRef("device", "primary"),
             intent_summary=normalized,
         )
     runtime_registry.require_spec("person_status")

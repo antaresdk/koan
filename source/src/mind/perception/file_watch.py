@@ -1,13 +1,13 @@
 """File-watch perception processor (autonomy phase 9).
 
 Polls a configured set of directories on each ``scan_once`` call and emits
-``external_signal`` events into the supplied SignalWindow whenever a file
+``external_signal`` events into the supplied canonical importer whenever a file
 appears, disappears or changes mtime since the last scan.
 
 Design notes:
     - No watchdog dependency — single-shot polling keeps the build clean
       and lets the caller pick cadence (typical: every housekeep cycle).
-    - Per-scan cap (``max_events_per_scan``) protects ``signal_window``
+    - Per-scan cap (``max_events_per_scan``) protects ``on_file_change``
       from accidental flood (e.g. a build folder churn).
     - Optional extension allow-list (``allowed_extensions``) — when set,
       only files with matching suffix are tracked. ``None`` = track all.
@@ -59,8 +59,7 @@ class FileWatchProcessor:
     """Polls watched paths and writes ``external_signal`` events.
 
     Args:
-        signal_window: Object with ``write(kind, ts, source_device_id,
-            payload, provenance)`` matching :class:`SignalWindow`.
+        on_file_change: Dedicated importer(change, ts=..., device_id=...) returning a durable fact ID.
         watched_paths: Iterable of directory paths to scan.
         allowed_extensions: Optional iterable of file suffixes (with or
             without leading dot, case-insensitive). ``None`` tracks all.
@@ -73,14 +72,14 @@ class FileWatchProcessor:
     def __init__(
         self,
         *,
-        signal_window,
+        on_file_change,
         watched_paths: Iterable[str],
         allowed_extensions: Optional[Iterable[str]] = None,
         max_events_per_scan: int = 200,
         max_depth: int = 6,
         source_device_id: str = "host",
     ):
-        self._sw = signal_window
+        self._deliver = on_file_change
         self._paths = [str(p) for p in watched_paths]
         self._allowed_exts: Optional[set[str]] = (
             {_normalise_ext(e) for e in allowed_extensions}
@@ -95,7 +94,24 @@ class FileWatchProcessor:
 
     # ── public ──
 
-    def scan_once(self, *, now_ts: float) -> ScanResult:
+    def scan_once(self, *, now_ts):
+        from copy import deepcopy
+        attributes = ("_snapshots", "_baseline_done", "_state", "_seen", "_scan_count")
+        saved = {key: deepcopy(getattr(self, key)) for key in attributes if hasattr(self, key)}
+        delivery_ts = getattr(self, "_pending_scan_ts", None)
+        if delivery_ts is None:
+            delivery_ts = now_ts
+        self._pending_scan_ts = delivery_ts
+        try:
+            result = self._scan_once(now_ts=delivery_ts)
+            self._pending_scan_ts = None
+            return result
+        except Exception:
+            for key, value in saved.items():
+                setattr(self, key, value)
+            raise
+
+    def _scan_once(self, *, now_ts: float) -> ScanResult:
         """Single polling pass. Emits signals for added/modified/removed."""
         result = ScanResult(is_baseline=not self._baseline_done)
         current: dict[str, FileSnapshot] = {}
@@ -118,11 +134,11 @@ class FileWatchProcessor:
 
         removed = [p for p in prev if p not in current]
 
-        # Persist new snapshot regardless of emission outcome
-        self._snapshots = current
+        # Advance each file only after its canonical importer confirms success.
 
         if not self._baseline_done:
             # First scan: just populate baseline, no events
+            self._snapshots = current
             self._baseline_done = True
             return result
 
@@ -133,6 +149,7 @@ class FileWatchProcessor:
                 result.skipped_capped += 1
                 continue
             self._emit("file_added", now_ts, path, snap, result)
+            self._snapshots[path] = snap
             result.added += 1
             emitted += 1
         for path, snap in modified:
@@ -140,6 +157,7 @@ class FileWatchProcessor:
                 result.skipped_capped += 1
                 continue
             self._emit("file_modified", now_ts, path, snap, result)
+            self._snapshots[path] = snap
             result.modified += 1
             emitted += 1
         for path in removed:
@@ -147,6 +165,7 @@ class FileWatchProcessor:
                 result.skipped_capped += 1
                 continue
             self._emit("file_removed", now_ts, path, None, result)
+            self._snapshots.pop(path, None)
             result.removed += 1
             emitted += 1
 
@@ -206,19 +225,10 @@ class FileWatchProcessor:
         if snap is not None:
             payload["size"] = int(snap.size)
             payload["mtime_ns"] = int(snap.mtime_ns)
-        try:
-            ev = self._sw.write(
-                "external_signal",
-                float(now_ts),
-                self._device,
-                payload,
-                {"source": "file_watch"},
-            )
-        except Exception:
-            return
-        sig_id = getattr(ev, "signal_id", None)
-        if sig_id:
-            result.emitted_signal_ids.append(str(sig_id))
+        delivery_id = self._deliver(payload, ts=float(now_ts), device_id=self._device)
+        if not delivery_id:
+            raise RuntimeError("file change canonical import failed")
+        result.emitted_signal_ids.append(str(delivery_id))
 
 
 __all__ = ["FileSnapshot", "FileWatchProcessor", "ScanResult"]

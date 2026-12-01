@@ -8,7 +8,9 @@
    - `WORLD FACTS` — что Коан уже знает про subject (предпочтения пользователя, паттерны, шлюзы);
    - `RECENT EPISODES` — что недавно происходило по теме;
    - `INVENTORY` — какие приложения, устройства, ресурсы в этой области уже известны;
-   - + список `world_fact_ids`.
+   - список `world_fact_ids`;
+   - `operational_state` — ограниченное текущее состояние и подготовленные факты коннекторов, если доступны;
+   - `device_outcomes` — подтверждённые результаты устройства с неизвестными actor/causality.
 
 2. **Используй контекст в решении.** Если факты говорят «пользователь смотрит фильмы вечером на TV через kinopoisk» — не спрашивай «какой плеер открыть», запускай известный путь.
 
@@ -22,11 +24,10 @@
 
 ## Какие инструменты есть в слое
 
-- `world_context_for(query, budget_tokens=2000)` — главный читатель. Делает три RAG-вызова и складывает ответ под бюджет.
+- `world_context_for(query, budget_tokens=2000)` — главный читатель. Собирает факты, эпизоды и инвентарь из канонических сущностей в выжимку под бюджет; отдельно возвращает ограниченные operational_state и device_outcomes.
 - `world_facts_about(subject)` — все факты про конкретный subject; сортировка по `confidence × use_count`.
-- `episodes_for_subject(subject, limit, recent_only=True)` — эпизоды, в которых упоминался subject.
+- `episodes_for_subject(subject, limit, recent_only=True)` — эпизоды, в которых упоминался subject, и подтверждённые канонические transitions/device_outcomes по теме. Отсутствие actor/causality означает неизвестность, а не действие пользователя.
 - `inventory_lookup(query)` — поиск по инвентарю (приложения, устройства, ресурсы).
-- `signal_window_recent(seconds=60, kinds=[...])` — read-only последний срез in-memory окна сигналов.
 - `world_fact_record_use(fact_ids)` — служебный, фиксация reuse-сигнала.
 - `curiosity_propose(subject, gap_kind, reason)` — добавление кандидата в очередь любопытства.
 - `person_context_for(person, budget_tokens=1500)` — person-centric context: карточка, top episodes, supporting facts.

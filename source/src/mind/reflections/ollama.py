@@ -16,6 +16,7 @@ from typing import Optional, Dict, Any, List
 from logger import log, _safe_print
 from model_compat import extract_generate_parts, extract_chat_parts
 from llm_provider import RateLimitError
+from model_usage_owner import before_model_send, track_token_call
 
 
 class OllamaMixin:
@@ -26,6 +27,21 @@ class OllamaMixin:
       _current_response, _current_mode, _push_activity(),
       STREAM_TIMEOUT, MAX_LLM_WALL_TIMEOUT
     """
+
+    _THINKING_ACTIVITY_TOKEN_INTERVAL = 96
+    _THINKING_ACTIVITY_PREVIEW_CHARS = 120
+
+    def _push_thinking_activity(self, mode_name: str, full_text: str, token_count: int) -> None:
+        """Lightweight activity ping — GUI only needs a preview, not the full stream."""
+        text = (full_text or "").strip() or "Думаю..."
+        preview = text[:self._THINKING_ACTIVITY_PREVIEW_CHARS]
+        if len(text) > self._THINKING_ACTIVITY_PREVIEW_CHARS:
+            preview += "…"
+        self._push_activity(
+            f"{mode_name}_thinking",
+            preview,
+            {"tokens": token_count},
+        )
 
     # Flag: last LLM call returned None due to rate limit (not interrupt)
     _rate_limited: bool = False
@@ -178,6 +194,7 @@ class OllamaMixin:
         except Exception:
             pass
 
+    @track_token_call
     def _call_ollama_interruptible(self, prompt: str, system: str = None) -> Optional[str]:
         """Вызов Ollama /api/generate с проверкой прерывания на каждом чанке.
 
@@ -233,6 +250,7 @@ class OllamaMixin:
             if provider:
                 resp = provider.generate(prompt, system=system, stream=True, options=self._ollama_options)
             else:
+                before_model_send('ollama')
                 resp = requests.post(
                     f"{self._ollama_url}/api/generate",
                     json=payload, stream=True, timeout=(10, self.STREAM_TIMEOUT),
@@ -270,11 +288,9 @@ class OllamaMixin:
                         token_count += 1
                         if token_count % 15 == 0:
                             _safe_print("·", end="", flush=True)
-                        if token_count % 24 == 0:
+                        if token_count % self._THINKING_ACTIVITY_TOKEN_INTERVAL == 0:
                             mode_name = self._current_mode or "task"
-                            self._push_activity(f"{mode_name}_thinking",
-                                full_response.strip() or "Думаю...",
-                                {"thinking": full_response.strip(), "tokens": token_count})
+                            self._push_thinking_activity(mode_name, full_response, token_count)
 
                         # Live feed update: каждые ~32 токена
                         if _llm_feed_id and token_count % 32 == 0:
@@ -354,9 +370,7 @@ class OllamaMixin:
             # Финальная отправка полного текста (последние токены могли не попасть в % 8)
             if full_response.strip():
                 mode_name = self._current_mode or "task"
-                self._push_activity(f"{mode_name}_thinking",
-                    full_response.strip(),
-                    {"thinking": full_response.strip(), "tokens": token_count})
+                self._push_thinking_activity(mode_name, full_response, token_count)
 
             _safe_print(" ✓\033[0m")
             # Live feed: финализируем запись
@@ -434,6 +448,7 @@ class OllamaMixin:
                 self._llm_feed_failed(_llm_feed_id, _llm_feed_started,
                                       wall_timeout=_wall_timed_out)
 
+    @track_token_call
     def _call_ollama_chat_interruptible(
         self,
         messages: List[Dict],
@@ -494,6 +509,7 @@ class OllamaMixin:
             if provider:
                 resp = provider.chat(messages, tools=tools, stream=True, options=self._ollama_options)
             else:
+                before_model_send('ollama')
                 resp = requests.post(
                     f"{self._ollama_url}/api/chat",
                     json=payload, stream=True, timeout=(10, self.STREAM_TIMEOUT),
@@ -511,6 +527,7 @@ class OllamaMixin:
             self._current_response = resp
 
             full_content = ""
+            full_thinking = ""
             tool_calls_raw: List[Dict] = []
             _safe_print("\033[90m    ⏳ ", end="", flush=True)
             token_count = 0
@@ -527,19 +544,18 @@ class OllamaMixin:
                         except json.JSONDecodeError:
                             continue
                         msg = chunk.get("message", {})
-                        _, _, _, machine_text = extract_chat_parts(msg, getattr(self, "_ollama_compat", {}))
+                        _, thinking_text, _, machine_text = extract_chat_parts(msg, getattr(self, "_ollama_compat", {}))
                         full_content += machine_text
+                        full_thinking += thinking_text
                         # Собираем native tool_calls
                         if msg.get("tool_calls"):
                             tool_calls_raw.extend(msg["tool_calls"])
                         token_count += 1
                         if token_count % 15 == 0:
                             _safe_print("·", end="", flush=True)
-                        if token_count % 24 == 0:
+                        if token_count % self._THINKING_ACTIVITY_TOKEN_INTERVAL == 0:
                             mode_name = self._current_mode or "task"
-                            self._push_activity(f"{mode_name}_thinking",
-                                full_content.strip() or "Думаю...",
-                                {"thinking": full_content.strip(), "tokens": token_count})
+                            self._push_thinking_activity(mode_name, full_content, token_count)
 
                         # Live feed update: каждые ~32 токена обновляем body
                         if _llm_feed_id and token_count % 32 == 0:
@@ -596,9 +612,7 @@ class OllamaMixin:
 
             if full_content.strip():
                 mode_name = self._current_mode or "task"
-                self._push_activity(f"{mode_name}_thinking",
-                    full_content.strip(),
-                    {"thinking": full_content.strip(), "tokens": token_count})
+                self._push_thinking_activity(mode_name, full_content, token_count)
 
             _safe_print(" ✓\033[0m")
 
@@ -626,7 +640,10 @@ class OllamaMixin:
             except Exception:
                 pass
 
-            return {"content": clean, "tool_calls": tool_calls_raw}
+            result = {"content": clean, "tool_calls": tool_calls_raw}
+            if full_thinking and getattr(provider, "echo_reasoning", False):
+                result["reasoning_content"] = full_thinking
+            return result
 
         except requests.exceptions.ConnectionError:
             _safe_print("\033[0m")

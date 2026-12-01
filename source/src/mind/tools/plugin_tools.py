@@ -10,6 +10,7 @@ import re as _re
 from pathlib import Path
 
 from logger import log
+from .tool_access import created_text_violations
 
 
 class PluginToolsMixin:
@@ -123,6 +124,21 @@ class PluginToolsMixin:
         if not isinstance(args, dict):
             args = {}
 
+        # Допуск к сущностям (ARCH-3437 С12): какие типы плагин читает и пишет.
+        # Ключей и личных типов людей созданный плагин не получает, что бы ни объявил.
+        access = kwargs.get("access")
+        if isinstance(access, str) and access.strip():
+            try:
+                access = json.loads(access)
+            except (json.JSONDecodeError, TypeError):
+                return {"success": False, "error": 'access должен быть JSON {"read": [...], "write": [...]}'}
+        if access in (None, ""):
+            access = {}
+        if not isinstance(access, dict):
+            return {"success": False, "error": 'access должен быть словарём {"read": [...], "write": [...]}'}
+        access = {k: [str(t) for t in (v if isinstance(v, list) else [v]) if str(t).strip()]
+                  for k, v in access.items() if k in ("read", "write")}
+
         # Проверка безопасности кода
         for forbidden in self._PLUGIN_BLACKLIST:
             if forbidden in code:
@@ -215,6 +231,7 @@ class PluginToolsMixin:
             f'TOOL_SHORT_DESCRIPTION = "{description[:80]}"',
             f'TOOL_ARGS = {json.dumps(args, ensure_ascii=False, indent=4)}',
             'TOOL_TAGS = []',
+            *([f'TOOL_ACCESS = {json.dumps(access, ensure_ascii=False)}'] if access else []),
             '',
         ]
         # Добавляем импорты
@@ -295,6 +312,14 @@ class PluginToolsMixin:
                     )
                 }
 
+        # Созданный плагин не обходит мост (ARCH-3437 С12): та же проверка, что при загрузке.
+        violations = created_text_violations(file_content)
+        if violations:
+            return {"success": False, "error": (
+                "Код обходит мост Koan: " + "; ".join(violations) + ". Файл НЕ сохранён. "
+                "Сущности — через koan.call('entity_*') в пределах access, файлы — через "
+                "koan.call('read_file'/'write_file'); ключи созданному плагину недоступны.")}
+
         # Проверка: нет ли прямых вызовов запрещённых инструментов Koan
         for koan_call in self._PLUGIN_KOAN_CALLS:
             # Ищем вызов функции: write_file( или shell(
@@ -322,7 +347,7 @@ class PluginToolsMixin:
             test_plugin = self.plugin_loader._load_file(plugin_path)
             if not test_plugin:
                 plugin_path.unlink(missing_ok=True)
-                return {"success": False, "error": "Плагин не прошёл валидацию (нет TOOL_NAME или run()). Файл удалён."}
+                return {"success": False, "error": "Плагин не прошёл валидацию (нет TOOL_NAME, run() или непустого TOOL_DESCRIPTION — без описания плагин не регистрируется). Файл удалён."}
         except Exception as e:
             plugin_path.unlink(missing_ok=True)
             # Показываем контекст ошибки из сгенерированного файла
@@ -733,6 +758,8 @@ class PluginToolsMixin:
         for ajl in args_json_lines[1:]:
             plugin_lines.append(ajl)
         plugin_lines.append('TOOL_TAGS = []')
+        # ARCH-3437 С12: без объявления мост не даёт ни одного типа сущностей.
+        plugin_lines.append('# Допуск к сущностям: TOOL_ACCESS = {"read": ["тип"], "write": ["тип"]}')
         plugin_lines.append('')
 
         # Функция run
@@ -947,6 +974,9 @@ class PluginToolsMixin:
         for forbidden in self._PLUGIN_BLACKLIST:
             if forbidden in new_content:
                 return {"success": False, "error": f"Запрещённая конструкция: '{forbidden}'. Файл НЕ сохранён."}
+        violations = created_text_violations(new_content)  # ARCH-3437 С12
+        if violations:
+            return {"success": False, "error": "Код обходит мост Koan: " + "; ".join(violations) + ". Файл НЕ сохранён."}
         for pattern, msg in self._PLUGIN_BLACKLIST_RE:
             if _re.search(pattern, new_content):
                 return {"success": False, "error": f"Запрещённая конструкция: {msg}. Файл НЕ сохранён."}
@@ -976,7 +1006,7 @@ class PluginToolsMixin:
                 plugin_path.write_text(source, encoding='utf-8')
                 return {
                     "success": False,
-                    "error": "Плагин не прошёл валидацию (нет TOOL_NAME или run()). Изменения откачены.",
+                    "error": "Плагин не прошёл валидацию (нет TOOL_NAME, run() или непустого TOOL_DESCRIPTION — без описания плагин не регистрируется). Изменения откачены.",
                 }
         except Exception as e:
             plugin_path.write_text(source, encoding='utf-8')

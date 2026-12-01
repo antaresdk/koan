@@ -1,3 +1,7 @@
+"""Хранит и генерирует рецепты выполнения capabilities для ресурсов.
+Модуль управляет жизненным циклом рецептов через `RecipeStore`, обеспечивая фильтрацию и upsert записей.
+Главные точки входа: `RecipeStore.find_recipe` и `RecipeStore.list_recipes`.
+"""
 from __future__ import annotations
 
 from dataclasses import dataclass, field

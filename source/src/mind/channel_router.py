@@ -23,6 +23,8 @@ public bounded_sync tools and have the dispatcher consult this router.
 """
 from __future__ import annotations
 
+import threading
+from collections import OrderedDict
 from typing import Any, Callable, Dict, Iterable, Mapping, Optional, Protocol
 
 from channel_tools import (
@@ -297,12 +299,20 @@ class ChannelToolRouter:
     plugged in via :meth:`register`.
     """
 
+    #: Сколько успешных отправок по ключу идемпотентности помнит роутер.
+    IDEMPOTENCY_MEMORY = 256
+
     def __init__(
         self,
         history: Optional[ChannelHistoryBuffer] = None,
     ) -> None:
         self._transports: Dict[str, ChannelTransport] = {}
         self._history = history if history is not None else ChannelHistoryBuffer()
+        self._sent_by_key: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
+        # Ключи, отправка по которым идёт сейчас: второй вызов с таким ключом
+        # транспорта не достигает (I17), резерв снимается по итогу первого.
+        self._sending_keys: set[str] = set()
+        self._sent_lock = threading.Lock()
 
     @property
     def history(self) -> ChannelHistoryBuffer:
@@ -337,7 +347,22 @@ class ChannelToolRouter:
         action_id: int = 0,
         attachments: Optional[Iterable[Mapping[str, Any]]] = None,
         metadata: Optional[Mapping[str, Any]] = None,
+        idempotency_key: str = "",
     ) -> Dict[str, Any]:
+        """Отправить через транспорт канала.
+
+        ``idempotency_key`` (I17, «ровно один раз»): ключ уходит транспорту в
+        ``metadata["idempotency_key"]``, а успешный результат запоминается —
+        повтор с тем же ключом в тот же канал транспорта не достигает и
+        возвращает прежний результат с ``idempotent=True``. Неуспех не
+        запоминается: повтор после отказа доходит до транспорта.
+
+        На время отправки ключ зарезервирован: второй вызов с тем же ключом,
+        пока первый в транспорте, получает отказ ``in_flight`` без вызова
+        транспорта — исход первого ещё неизвестен, вторая отправка была бы
+        вторым сообщением. Резерв снимается любым итогом первого (успех,
+        отказ, исключение транспорта).
+        """
         name = str(channel or "").strip()
         if not name:
             return _err("channel is required")
@@ -346,17 +371,47 @@ class ChannelToolRouter:
             return _err(f"channel '{name}' has no transport", channel=name)
         if not isinstance(text, str) or not text:
             return _err("text is required", channel=name)
+        key = str(idempotency_key or "").strip()
+        memo_key = f"{name}\n{key}" if key else ""
+        if memo_key:
+            with self._sent_lock:
+                previous = self._sent_by_key.get(memo_key)
+                in_flight = previous is None and memo_key in self._sending_keys
+                if previous is None and not in_flight:
+                    self._sending_keys.add(memo_key)
+            if previous is not None:
+                return {**previous, "idempotent": True}
+            if in_flight:
+                return {
+                    "success": False,
+                    "error": "Отправка с этим ключом уже идёт: дождитесь её результата.",
+                    "failure_reason": "idempotency_in_flight",
+                    "in_flight": True,
+                    "channel": name,
+                }
+            metadata = {**dict(metadata or {}), "idempotency_key": key}
         try:
-            return _normalize_send_result(transport.send(
-                text=text,
-                channel_id=channel_id,
-                reply_to=reply_to,
-                action_id=action_id,
-                attachments=attachments,
-                metadata=metadata,
-            ), channel=name)
-        except Exception as exc:
-            return _err(f"transport raised: {exc}", channel=name)
+            try:
+                result = _normalize_send_result(transport.send(
+                    text=text,
+                    channel_id=channel_id,
+                    reply_to=reply_to,
+                    action_id=action_id,
+                    attachments=attachments,
+                    metadata=metadata,
+                ), channel=name)
+            except Exception as exc:
+                return _err(f"transport raised: {exc}", channel=name)
+            if memo_key and result.get("success") is True:
+                with self._sent_lock:
+                    self._sent_by_key[memo_key] = dict(result)
+                    while len(self._sent_by_key) > self.IDEMPOTENCY_MEMORY:
+                        self._sent_by_key.popitem(last=False)
+            return result
+        finally:
+            if memo_key:
+                with self._sent_lock:
+                    self._sending_keys.discard(memo_key)
 
     def read(
         self,

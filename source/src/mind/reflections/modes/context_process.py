@@ -9,6 +9,37 @@ from ..constants import MODE_CONTEXT_PROCESS, CHAIN_BALANCER
 class ContextProcessMixin:
     """Mixin: режим обработки и суммаризации контекстов."""
 
+    def _consume_ready_wake_requests(self):
+        """Promote a ready attention request into ordinary background context."""
+        from entity_queue import EntityQueue
+        cp = getattr(self, "_context_processor", None)
+        em = getattr(self, "_entity_manager", None)
+        if cp is None or em is None:
+            return 0
+        queue = EntityQueue(em, "context_queue", max_concurrent=1)
+        processed = 0
+        for _ in range(5):
+            item = queue.pop(source="wake_request")
+            if item is None:
+                break
+            data = item.get("data") or {}
+            try:
+                cp.enqueue(source_type="wake_request", source_id=data.get("wake_message_id"),
+                    durable=True, idempotent=True,
+                    processed_text="Поступил подготовленный запрос внимания пользователя.")
+                result = queue.complete(item["id"], result="prepared_attention_context")
+                if not result.get("success"):
+                    raise RuntimeError("wake_completion_failed")
+                processed += 1
+            except Exception:
+                # The queue lifecycle permits failed -> created, not executing
+                # -> created. Preserve retry eligibility on destination failure.
+                failed = queue.fail(item["id"], error="prepared_context_delivery_failed")
+                if failed.get("success"):
+                    queue.retry(item["id"])
+                break
+        return processed
+
     def _do_context_process(self):
         """Обработать пакет необработанных контекстов через LLM.
 
@@ -16,6 +47,7 @@ class ContextProcessMixin:
         суммаризирует их через LLM и помечает как processed.
         Обработанные контексты становятся доступны для сознания.
         """
+        self._consume_ready_wake_requests()
         cp = getattr(self, '_context_processor', None)
         if cp is None:
             return

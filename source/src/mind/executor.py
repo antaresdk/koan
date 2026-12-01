@@ -14,7 +14,13 @@ Preemption: если приходит более приоритетное дей
 Архитектурный roadmap: docs/ROADMAP_v4_unified_loop.md
 """
 
+from contextlib import nullcontext
+
 import threading
+import time
+
+from body_continuation_host import _Suspended
+from body_executor_lifecycle import _BodyWorkerCustody
 from typing import Dict, Any, Optional, List, Tuple
 
 from pathlib import Path
@@ -28,7 +34,7 @@ from priority_queue import Priority, ActionItem, KoanPriorityQueue
 from sse_bus import SSEBus
 
 # TC-7c3: contour-aware execution primitives.
-from contour_pool import ContourPool
+from contour_pool import ContourPool, SubmissionRejected
 from contour_provider import resolve_model_for_contour
 from koan_contour import (
     CONTOUR_CONSCIOUS,
@@ -57,9 +63,7 @@ _BG_MODES = {
     "learn", "digest", "knowledge_process",
     "self_review", "research", "strategy",
     "monitor", "channel_sync", "device_patterns",
-    "recipe_builder", "goals_planner",
-    # Resource Graph stack (отдельный балансировочный слот, см. balancer.py)
-    "resource_graph_task", "resource_learn", "device_learn",
+    "recipe_builder", "goals_planner", "device_learn",
 }
 
 MAX_REACT_STEPS = 25          # Макс шагов ReAct для user задач
@@ -182,6 +186,10 @@ class UnifiedExecutor:
         self._reflections = reflections
 
         self._stop = threading.Event()
+        self._lifecycle_lock = threading.Lock()
+        self._body_start_failure = None
+        self._body_worker_custody = None
+        self._body_continuation_host = None
         self._thread: Optional[threading.Thread] = None
         self._current_action: Optional[ActionItem] = None
 
@@ -197,9 +205,12 @@ class UnifiedExecutor:
         # с существующим worker-thread — они используются
         # ReAct-циклом для LLM каллов, не вытесняя преемпцию
         # очереди.
-        self._gate: ModelGate = ModelGate(default_capacity=1)
+        self._gate: ModelGate = ModelGate(default_capacity=1, lock_root=self._data_root())
         self._policy = self._load_policy()
         self._pool: ContourPool = self._build_pool()
+        from mind.assembly_activity import ChatHolds
+        from instruments_path import data_root
+        self._chat_holds = ChatHolds(data_root(), self._pool)
         # cache: (contour, model) -> LLMProvider
         self._provider_cache: Dict[Tuple[str, str], Any] = {}
         self._provider_cache_lock = threading.Lock()
@@ -208,22 +219,138 @@ class UnifiedExecutor:
 
     def start(self):
         """Запустить рабочий поток."""
+        host = self._body_continuation_host
+        if host is None:
+            return self._start_worker()
+        # Stop seals Q before waiting for this lifecycle interval. Construction
+        # custody also prevents direct host close from finishing during startup.
+        with self._lifecycle_lock:
+            if host._stopped or host._stop_requested or self._queue._body_publication_stopped:
+                raise RuntimeError("body-host-stopped")
+            custody = self._body_worker_custody
+            if custody is not None:
+                if custody.thread is self._thread and self._thread is not None and self._thread.is_alive():
+                    return
+                raise RuntimeError("body-worker-launch-already-consumed")
+            if (self._thread is not None or self._body_start_failure is not None
+                    or self._pool._start_claimed):
+                raise RuntimeError("body-existing-worker-unowned")
+            ticket = host._construction_ticket()
+            pool, queue, controller = self._pool, self._queue, host._delivery_policy
+            custody = self._body_worker_custody = _BodyWorkerCustody(host, ticket, pool, queue)
+            try:
+                result = self._start_worker(host, pool, custody)
+            except BaseException:
+                # Keep original custody until a later close proves actual exit.
+                # Legacy failure records without this fresh custody stay UNKNOWN.
+                self._body_start_failure = dict(host=host, ticket=ticket, pool=pool,
+                    thread=self._thread, custody=custody, cleanup_error=None)
+                queue._seal_body_publication()
+                self._stop.set()
+                host._stop_publication(controller, queue)
+                try:
+                    pool.stop(timeout=0.)
+                except BaseException as error:
+                    self._body_start_failure['cleanup_error'] = type(error).__name__
+                raise
+            else:
+                return result
+
+    def _start_worker(self, host=None, pool=None, custody=None):
         if self._thread and self._thread.is_alive():
             return
         # TC-7c3: pool started before worker so submit() works
         # из worker-thread без рейса.
         try:
-            self._pool.start()
+            (self._pool if pool is None else pool).start()
         except Exception as e:
+            if host is not None:
+                raise
             log.warn("executor", f"contour pool start failed: {e}")
-        self._stop.clear()
+        if host is None:
+            self._stop.clear()
+        else:
+            with host._cv:
+                with host._admission_mutex:
+                    with self._queue._lock:
+                        if (self._body_continuation_host is not host or host._stopped
+                                or host._stop_requested or self._queue._body_publication_stopped):
+                            raise RuntimeError("body-host-stopped")
+                        self._stop.clear()
         self._thread = threading.Thread(
-            target=self._worker, daemon=True, name="koan-executor")
+            target=self._worker if custody is None else lambda: custody.run(self._worker),
+            daemon=True, name="koan-executor")
+        if custody is not None:
+            custody.thread = self._thread
         self._thread.start()
         log.ok("executor", "Unified Executor запущен")
 
-    def stop(self):
-        """Остановить рабочий поток."""
+    def _drain_body_workers(self, host, timeout):
+        deadline = time.monotonic()+timeout
+        self._queue._seal_body_publication()
+        self._stop.set()
+        custody = self._body_worker_custody
+        if custody is not None:
+            try:
+                custody.pool.stop(timeout=0.)
+            except BaseException:
+                return False
+        if not self._lifecycle_lock.acquire(timeout=max(0., deadline-time.monotonic())):
+            return False
+        try:
+            custody = self._body_worker_custody
+            failure = self._body_start_failure
+            if failure is not None and failure.get('custody') is not custody:
+                return False
+            if custody is None:
+                def unused():
+                    return (failure is None and self._thread is None
+                            and self._pool._start_claimed is False
+                            and all(not lane._workers for lane in self._pool._lanes.values()))
+                if not unused():
+                    return False
+                # Seal an unused pool too. A concurrent direct pool start must
+                # not be adopted just because stop happened to drain it.
+                try:
+                    return (self._pool.stop(timeout=max(0., deadline-time.monotonic())) is True
+                            and unused())
+                except BaseException:
+                    return False
+            if (custody.host is not host or custody.pool is not self._pool
+                    or custody.queue is not self._queue):
+                return False
+            if custody.released:
+                return True
+            if custody.thread is not self._thread:
+                return False
+            try:
+                drained = custody.drain(max(0., deadline-time.monotonic()))
+            except BaseException:
+                return False
+            # An action still in flight means a worker has not exited, even one
+            # running outside the pool: close must not revoke its claimed row.
+            if drained is not True or getattr(self, '_current_action', None) is not None:
+                return False
+            if host._finish_worker_drain(custody, deadline) is not True:
+                return False
+            self._thread = None
+            return True
+        finally:
+            self._lifecycle_lock.release()
+
+    def stop(self, timeout=10.0):
+        """Остановить рабочий поток; incomplete Body drain retains ownership."""
+        host = self._body_continuation_host
+        if host is not None:
+            self._queue._seal_body_publication()
+            self._stop.set()
+            # Host/controller close invokes worker drain before backend cleanup.
+            # Do not hold lifecycle here: the drain hook owns that interval.
+            return host.close(timeout) is True
+        self._queue.close_user_images()
+        managed = getattr(self._mind, "body_image_runtime", None)
+        if managed is not None:
+            managed.close()
         self._stop.set()
         if self._thread:
             self._thread.join(timeout=10)
@@ -304,14 +431,14 @@ class UnifiedExecutor:
     def chat_hold(self) -> None:
         """Приостановить subconscious-лэйн (фон уступает GUI)."""
         try:
-            self._pool.chat_hold()
+            self._chat_holds.hold()
         except Exception as e:
             log.warn("executor", f"chat_hold failed: {e}")
 
     def resume(self) -> None:
         """Возобновить приостановленные лэйны."""
         try:
-            self._pool.resume()
+            self._chat_holds.resume()
         except Exception as e:
             log.warn("executor", f"resume failed: {e}")
 
@@ -371,6 +498,7 @@ class UnifiedExecutor:
         priority: str = "normal",
         label: str = "",
         timeout: Optional[float] = None,
+        _body_binding=None,
     ):
         """Запустить ``worker`` в нужном контуре, дождаться результата.
 
@@ -386,17 +514,42 @@ class UnifiedExecutor:
             label:      человекочитаемая метка для логов.
             timeout:    сек; None = ждать вечно. Истёк → TimeoutError.
         """
-        model = self.resolve_model(contour, task_model=task_model)
-        lock_key = derive_lock_key(model)
-        item = self._pool.submit(
-            contour, worker,
-            priority=priority, label=label, lock_key=lock_key,
-        )
+        host, ticket, construction = self._body_continuation_host, None, None
+        if _body_binding is not None and _body_binding.graph is not None:
+            if host is None:
+                raise RuntimeError('body-host-unavailable')
+            lock_key = host.graph(_body_binding).model_gate_key
+        else:
+            model = self.resolve_model(contour, task_model=task_model)
+            lock_key = derive_lock_key(model)
+        pool = self._pool
+        if _body_binding is not None:
+            if host is None:
+                raise RuntimeError("body-host-unavailable")
+            construction = host._construction_ticket()
+        try:
+            if _body_binding is not None:
+                worker, ticket = host.submission(_body_binding, worker)
+            try:
+                item = pool.submit(
+                    contour, worker, priority=priority, label=label, lock_key=lock_key)
+            except SubmissionRejected:
+                if ticket is not None:
+                    host._release(ticket)
+                raise
+            # Other exceptions may follow an insertion; retain the callback
+            # ticket until its original finally, never infer non-dispatch.
+            if ticket is not None:
+                host._record_submission(ticket, pool, item, worker)
+        finally:
+            if construction is not None:
+                host._release(construction)
         if not item.done_event.wait(timeout=timeout):
+            if _body_binding is not None:
+                _body_binding.abandoned = True
             raise TimeoutError(
                 f"run_in_contour({contour}, label={label!r}) "
-                f"timed out after {timeout}s",
-            )
+                f"timed out after {timeout}s")
         if item.error is not None:
             raise item.error
         return item.result
@@ -412,45 +565,116 @@ class UnifiedExecutor:
                 continue
 
             self._current_action = action
-            self._bus.emit_action_start(
-                action.id, action.action_type,
-                channel=action.channel,
-                priority=action.priority.name,
-            )
-
+            retained = getattr(action, '_body_bound_entry', None)
+            bound_classified = retained is not None
+            entry = None
+            host = binding = None
+            worker_ticket = None
             try:
-                self._execute(action)
-                self._queue.complete(action.id, result=action.result)
-                self._bus.emit_action_complete(
-                    action.id, action.action_type,
-                    channel=action.channel,
-                    result=action.result,
-                )
-                self._actions_completed += 1
+                entry = self._chat_body_entry(action, _retained_entry=retained)
+                bound_classified = bound_classified or entry is not None
+                if entry is not None:
+                    host, binding, client = self._check_chat_body_entry(entry)
+                if binding is not None:
+                    worker_ticket = host._ticket(binding, profile=False)
+                def started():
+                    if entry is not None:
+                        self._check_chat_body_entry(entry, _links_only=True)
+                    self._bus.emit_action_start(
+                        action.id, action.action_type,
+                        channel=action.channel, priority=action.priority.name)
+                if binding is not None:
+                    host.failure_publication(binding, started)
+                else:
+                    started()
+                turn = self._chat_holds.turn() if action.action_type == "user_message" else nullcontext()
+                with turn:
+                    if entry is not None:
+                        self._execute(action, _body_entry=entry)
+                    else:
+                        self._execute(action)
+                if entry is not None:
+                    self._check_chat_body_entry(entry, _links_only=True)
+                if binding is not None and (binding.cancelled or binding.abandoned):
+                    continue
+                def completed():
+                    if entry is not None:
+                        self._check_chat_body_entry(entry, _links_only=True)
+                    self._queue.complete(action.id, result=action.result)
+                    self._bus.emit_action_complete(
+                        action.id, action.action_type,
+                        channel=action.channel,
+                        result=action.result,
+                    )
+                    self._actions_completed += 1
+                if binding is not None:
+                    host.completed_publication(binding, completed)
+                else:
+                    completed()
+            except _Suspended:
+                continue
             except PreemptionError:
                 log.action("executor",
                            f"Action #{action.id} ({action.action_type}) preempted")
                 # Action already re-queued by _check_preemption
                 continue
             except Exception as e:
-                log.warn("executor",
-                         f"Action #{action.id} ({action.action_type}) failed: {e}")
-                self._queue.complete(action.id, error=str(e))
-                self._bus.emit_action_complete(
-                    action.id, action.action_type,
-                    channel=action.channel, error=str(e),
-                )
-                self._actions_failed += 1
+                if bound_classified:
+                    self._stop_chat_body_entry(entry if entry is not None else retained)
+                    continue
+                def failed(error=e):
+                    log.warn("executor",
+                             f"Action #{action.id} ({action.action_type}) failed: {error}")
+                    self._queue.complete(action.id, error=str(error))
+                    self._bus.emit_action_complete(
+                        action.id, action.action_type,
+                        channel=action.channel, error=str(error),
+                    )
+                    self._actions_failed += 1
+                if binding is not None:
+                    try:
+                        host.failure_publication(binding, failed)
+                    except Exception:
+                        continue
+                else:
+                    failed()
             finally:
-                self._current_action = None
+                try:
+                    action.close_user_image()
+                    self._current_action = None
+                finally:
+                    if worker_ticket is not None:
+                        host._release(worker_ticket)
 
         log.ok("executor", "Worker thread stopped")
 
     # ── Execute Dispatch ──
 
-    def _execute(self, action: ActionItem):
+    def _execute(self, action: ActionItem, *, _body_entry=None):
         """Диспетчеризация: определить тип и выполнить."""
 
+        entry = (_body_entry if _body_entry is not None
+                 else self._chat_body_entry(action, _invoke=True))
+        host, binding, client = (self._check_chat_body_entry(entry, _invoke=True)
+                                 if entry is not None else (None, None, None))
+        if binding is not None:
+            try:
+                with host.worker_operation(binding):
+                    host.validate(binding)
+                    if binding.resuming:
+                        return self._continue_body_chat(binding)
+                    return self._execute_dispatch(action)
+            except _Suspended:
+                if binding.resuming:
+                    host.abort(binding)
+                raise
+            except BaseException:
+                self._stop_chat_body_entry(entry)
+                host.abort(binding)
+                raise
+        return self._execute_dispatch(action)
+
+    def _execute_dispatch(self, action):
         at = action.action_type
 
         if at == "user_message":
@@ -476,7 +700,26 @@ class UnifiedExecutor:
         gui_prompt = action.payload.get("gui_prompt", "")
 
         # ── Copilot routing: если chat маршрутизирован через Copilot ──
-        if self._reflections and self._reflections.is_copilot_routed("chat"):
+        entry = self._chat_body_entry(action)
+        host, binding, client = self._check_chat_body_entry(entry) if entry is not None else (None, None, None)
+        try:
+            copilot_routed = self._reflections and self._reflections.is_copilot_routed("chat")
+        except Exception:
+            if entry is None:
+                raise
+            self._stop_chat_body_entry(entry)
+            raise _Suspended() from None
+        if entry is not None:
+            self._check_chat_body_entry(entry)
+        if copilot_routed:
+            if binding is not None:
+                # Q-171 a: a route changed to Copilot is a refused right, not a pause.
+                self._stop_chat_body_entry(entry)
+                raise RuntimeError('body-copilot-route')
+            if action._user_image_lease is not None:
+                action.close_user_image()
+                from user_image_ingress import UserImageError
+                raise UserImageError(403, "image_copilot_route")
             self._execute_copilot_chat(action, message)
             return
 
@@ -673,24 +916,115 @@ class UnifiedExecutor:
         self._execute_react_loop(action, task, max_steps=max_steps,
                                  images=images, gui_prompt=gui_prompt)  # type: ignore[arg-type]
 
+    def _chat_body_entry(self, action, *, _retained_entry=None, _invoke=False):
+        from body_continuation_host import _RetainedEntry
+        entry = (_retained_entry if _retained_entry is not None
+                 else getattr(action, '_body_bound_entry', None))
+        if entry is None:
+            host = self._body_continuation_host
+            binding = host.binding(action) if host is not None else None
+            if binding is None:
+                return None
+            entry = getattr(binding, '_retained_entry', None)
+        if type(entry) is not _RetainedEntry or entry.action is not action:
+            self._stop_chat_body_entry(entry)
+            raise _Suspended()
+        self._check_chat_body_entry(entry, _invoke=_invoke)
+        return entry
+
+    def _stop_chat_body_entry(self, entry):
+        from body_continuation_host import _RetainedEntry
+        from body_policy_owner import _Controller
+        # Stop only the original bind-time owner, even after every live link
+        # has changed. Mutable cross-links are validation, never stop custody.
+        if (type(entry) is _RetainedEntry and entry.executor is self
+                and type(entry.controller) is _Controller):
+            entry.controller._local_stop()
+
+    def _check_chat_body_entry(self, entry, *, _links_only=False, _invoke=False):
+        from body_continuation_host import _Host, _Binding, _Client, _RetainedEntry
+        from body_policy_owner import _Controller
+        refused = False
+        try:
+            if type(entry) is not _RetainedEntry:
+                raise RuntimeError('body-host-entry')
+            host, binding, client = entry
+            def current():
+                return (type(host) is _Host and type(binding) is _Binding
+                        and type(client) is _Client and type(entry.controller) is _Controller
+                        and entry.executor is self and host.executor is entry.executor
+                        and host._delivery_policy is entry.controller
+                        and self._body_continuation_host is host
+                        and binding.action is entry.action and binding.host is host
+                        and binding.client is client and client.binding is binding
+                        and client.host is host
+                        and binding.graph is entry.graph and client.graph is entry.graph
+                        and entry.controller._graph is entry.graph
+                        and getattr(entry.action, '_body_bound_entry', None) is entry)
+            if not current():
+                raise RuntimeError('body-host-entry')
+            if not _links_only:
+                try:
+                    client._projection()
+                    with host.authority._lifetime.enter_unowned(host.db), host.authority._gate:
+                        host._validate(binding, {'runnable', 'executing'} if binding.resuming else None)
+                except Exception:
+                    # Q-171 a: at invoke, an intact entry whose authority is refused
+                    # (revoked, route or profile changed) ends with a visible refusal.
+                    # A broken link or a binding gone from the registry still suspends.
+                    refused = _invoke and current() and host.binding(entry.action) is binding
+                    raise
+            if not current():
+                raise RuntimeError('body-host-entry')
+        except Exception:
+            self._stop_chat_body_entry(entry)
+            if refused:
+                raise RuntimeError('body-policy-refused') from None
+            raise _Suspended() from None
+        return host, binding, client
+
     def _execute_react_loop(self, action: ActionItem, task: str,
                             max_steps: int = MAX_REACT_STEPS,
                             images: list = None,
                             gui_prompt: str = ""):
         """Агентский цикл ReAct: LLM → один tool → результат → LLM → ...
 
-        Главный рабочий метод. Заменяет agent_service.agent_loop().
-        Эмитирует все события через SSEBus.
+        Главный рабочий метод. Заменил agent_loop() из agent_service.py,
+        удалённого в b756829. Эмитирует все события через SSEBus.
         """
         mind = self._mind
         aid = action.id
         channel = action.channel
         feed = self._bus._feed
+        entry = self._chat_body_entry(action)
+        host, binding, client = entry if entry is not None else (None, None, None)
+        if entry is not None:
+            self._check_chat_body_entry(entry)
+
+        if binding is not None and binding.graph is not None:
+            # Fixed graph execution has no live prompt/provider/action-runner
+            # construction side path. Telemetry below belongs to ordinary chat.
+            try:
+                self._execute_react_via_agent_executor(action, task, max_steps, images,
+                    gui_prompt, mind, aid, channel, feed, _body_entry=entry)
+            except Exception:
+                self._stop_chat_body_entry(entry)
+                raise _Suspended() from None
+            return
 
         # Activate chat-specific LLM provider if configured
         _chat_switched = False
         if channel in ("user", "satellite") and hasattr(mind, 'activate_chat_provider'):
             _chat_switched = mind.activate_chat_provider()
+
+        if action._user_image_lease is not None:
+            try:
+                action._user_image_lease.validate()
+            except BaseException:
+                action.close_user_image()
+                if _chat_switched:
+                    mind.restore_chat_provider()
+                raise
 
         # Reset auto-subtask counter for this task
         mind.tools._auto_subtask_count = 0
@@ -718,32 +1052,49 @@ class UnifiedExecutor:
             action_handle = None
 
         try:
+            if entry is not None:
+                self._check_chat_body_entry(entry)
             # All modern models support native tool_calls. The legacy
             # generate-API loop was removed 2026-04-19 (see
             # docs/CHAT_API_MIGRATION.md Stage 7).
+            if binding is not None:
+                binding.action_handle = action_handle
             self._execute_react_via_agent_executor(
                 action, task, max_steps, images,
-                gui_prompt, mind, aid, channel, feed)
-            if action_handle is not None:
+                gui_prompt, mind, aid, channel, feed, _body_entry=entry)
+            if action_handle is not None and binding is None:
                 try:
                     action_handle.complete()
                 except Exception:
                     pass
         except Exception as _react_err:
+            if entry is not None:
+                self._check_chat_body_entry(entry)
+                self._stop_chat_body_entry(entry)
+                raise _Suspended() from None
             # Emit error + done so SSE clients don't hang
             log.warn("executor",
                       f"ReAct loop error: {_react_err}")
-            self._bus.emit_token(
-                f"\n\n⚠️ Ошибка: {_react_err}\n",
-                action_id=aid, channel=channel)
-            self._bus.emit_done(action_id=aid, channel=channel)
-            if action_handle is not None:
+            def error_publication(error=_react_err):
+                self._bus.emit_token(
+                    "\n\n⚠️ Не удалось завершить ответ из-за ошибки обработки.\n",
+                    action_id=aid, channel=channel)
+                self._bus.emit_done(action_id=aid, channel=channel)
+                if action_handle is not None:
+                    try:
+                        action_handle.fail(error=str(error))
+                    except Exception:
+                        pass
+            if binding is not None:
                 try:
-                    action_handle.fail(error=str(_react_err))
+                    host.publication(binding, error_publication)()
                 except Exception:
-                    pass
+                    raise _Suspended() from None
+            else:
+                error_publication()
             raise
         finally:
+            action.close_user_image()
             if _chat_switched:
                 mind.restore_chat_provider()
 
@@ -754,7 +1105,7 @@ class UnifiedExecutor:
 
     def _execute_react_via_agent_executor(
         self, action, task, max_steps, images,
-        gui_prompt, mind, aid, channel, feed,
+        gui_prompt, mind, aid, channel, feed, *, _body_entry=None,
     ):
         """ReAct loop via chat-API + unified AgentExecutor.
 
@@ -762,10 +1113,6 @@ class UnifiedExecutor:
         Builds the same system prompt as ``__react_loop_inner`` but drives
         the loop through ``AgentExecutor`` with ``SSEBusAdapter`` callbacks.
         """
-        from agent_executor_v2 import AgentExecutor, AgentConfig
-        from sse_bus_adapter import SSEBusAdapter
-        from llm_call_wrapper import make_gui_llm_fn
-
         # ── Tool selection (drives both schemas and prompt overview) ──
         # Single source of truth: ToolSelector picks the relevant subset
         # for THIS turn (CORE + keyword + RAG). The same set is used to:
@@ -774,24 +1121,43 @@ class UnifiedExecutor:
         #       (no 60+ entity types dumped for "open notepad").
         # NOTE: mode="" intentionally — Layer 3.5 in chat-mode would mass-
         # include every dynamic entity + plugin, defeating the point.
+        entry = _body_entry if _body_entry is not None else self._chat_body_entry(action)
+        host, binding, client = entry if entry is not None else (None, None, None)
         selected_tool_names: List[str] = []
-        try:
-            ts = getattr(mind.tools, "tool_selector", None)
-            if ts:
-                selected_tool_names = ts.select(task, mode="", max_tools=30)
-        except Exception as _sel_err:
-            log.warn("executor", f"tool selection failed: {_sel_err}")
+        if entry is not None:
+            self._check_chat_body_entry(entry)
+        if binding is not None and binding.graph is not None:
+            graph = host.graph(binding)
+            messages = graph.initial_messages()
+            tools = graph.schemas()
+            system = messages[0]['content']
+            agent, adapter, callbacks = self._build_chat_agent(
+                action, max_steps, mind, aid, channel, feed, _body_entry=entry)
+            self._run_chat_agent(action, agent, adapter, callbacks, messages,
+                tools, system, max_steps, _body_entry=entry)
+            return
+        if entry is not None:
+            selected_tool_names = ['body_request']
+        else:
+            try:
+                ts = getattr(mind.tools, "tool_selector", None)
+                if ts:
+                    from tools.tool_selector import CHAT_ALWAYS
+                    selected_tool_names = ts.select(task, mode="", max_tools=30, always=CHAT_ALWAYS)
+            except Exception as _sel_err:
+                log.warn("executor", f"tool selection failed: {_sel_err}")
         allowed_tools_set = set(selected_tool_names) if selected_tool_names else None
 
         # ── System prompt (same construction as legacy path) ──
         system = mind._get_agent_system_prompt(
             task_hint=task, allowed_tools=allowed_tools_set,
+            **({'_continuation_client': client} if entry is not None else {}),
         )
         if gui_prompt:
             system = f"{system}\n\n{gui_prompt}"
 
         # RAG context
-        vs = getattr(mind.tools, "vector_store", None)
+        vs = getattr(mind.tools, "vector_store", None) if entry is None else None
         if vs and vs.ready:
             try:
                 import concurrent.futures as _cf_rag
@@ -805,7 +1171,7 @@ class UnifiedExecutor:
                 pass
 
         # Few-shot error examples
-        el = getattr(mind.tools, "error_learner", None)
+        el = getattr(mind.tools, "error_learner", None) if entry is None else None
         if el:
             try:
                 few_shot = el.get_few_shot_examples(task_desc=task, top_k=3)
@@ -816,7 +1182,7 @@ class UnifiedExecutor:
 
         # Task intelligence
         try:
-            r = mind.tools.reflections
+            r = mind.tools.reflections if entry is None else None
             if r and hasattr(r, "_build_task_intelligence_context"):
                 task_intel = r._build_task_intelligence_context(task)
                 if task_intel:
@@ -835,19 +1201,24 @@ class UnifiedExecutor:
         mind.context.add_to_history("user", task)
         mind.tools._task_context = task[:200]
 
-        # Conversation history (sliding window)
+        # Conversation history: the feed stream with the last exchange pinned, or the
+        # conversation only, as the person set the chat's mode (chat_pipeline).
         _history_prefix = ""
-        if feed and channel != "satellite":
+        if entry is None and feed and channel != "satellite":
             try:
-                from chat_pipeline import build_sliding_context
-                _history_prefix = build_sliding_context(feed)
+                from chat_pipeline import build_chat_history, chat_mode
+                from eyes_context import read as eyes_now
+                _history_prefix = build_chat_history(
+                    feed, chat_mode(getattr(mind, "config", None)),
+                    current=(action.payload or {}).get("user_message") or task,
+                    eyes=eyes_now())
             except Exception:
                 pass
 
         # Tool recommendations via RAG
         _tool_hint = ""
         try:
-            ts = getattr(mind.tools, "tool_selector", None)
+            ts = getattr(mind.tools, "tool_selector", None) if entry is None else None
             if ts:
                 _tool_hint = ts.recommend(task, top_k=10)
         except Exception:
@@ -869,7 +1240,7 @@ class UnifiedExecutor:
 
         # Vision: attach images only to the user message on step 1
         # (AgentExecutor doesn't fan out images by step — inject once)
-        if images:
+        if images and action._user_image_lease is None:
             compat = getattr(mind, "model_compat", {})
             if compat.get("supports_vision"):
                 messages[-1]["images"] = images
@@ -877,27 +1248,57 @@ class UnifiedExecutor:
         # Tools schema (native). Reuses the selection computed above so
         # the prompt overview and the tool schemas always match.
         tools: List[Dict] = []
-        if selected_tool_names:
+        if entry is not None:
+            self._check_chat_body_entry(entry)
+            tools = mind.tools.get_ollama_tools(['body_request'], _continuation_client=client)
+        elif selected_tool_names:
             try:
                 tools = mind.tools.get_ollama_tools(selected_tool_names)
             except Exception as _tools_err:
                 log.warn("executor", f"tool schema build failed: {_tools_err}")
                 tools = []
 
+        agent, adapter, callbacks = self._build_chat_agent(
+            action, max_steps, mind, aid, channel, feed, _body_entry=entry)
+        self._run_chat_agent(action, agent, adapter, callbacks, messages,
+                             tools, system, max_steps, _body_entry=entry)
+
+    def _build_chat_agent(self, action, max_steps, mind, aid, channel, feed,
+                          *, adapter_state=None, _body_entry=None):
+        from agent_executor_v2 import AgentExecutor, AgentConfig
+        from sse_bus_adapter import SSEBusAdapter
+        from llm_call_wrapper import make_gui_llm_fn, make_bound_llm_fn
+        entry = _body_entry if _body_entry is not None else self._chat_body_entry(action)
+        host, binding, client = entry if entry is not None else (None, None, None)
+        if entry is not None:
+            self._check_chat_body_entry(entry)
+        graph = host.graph(binding) if binding is not None and binding.graph is not None else None
         # Adapter: SSE events + GUI heuristics
         adapter = SSEBusAdapter(
-            bus=self._bus, mind=mind, feed=feed, action=action,
+            bus=self._bus, mind=(None if graph is not None else mind), feed=feed, action=action,
             channel=channel, aid=aid, max_steps=max_steps,
+            _bound_nudge=(graph.nudge() if graph is not None else None),
         )
 
         # LLM callable: chat(messages, tools) with pool rotation
-        llm_fn = make_gui_llm_fn(mind, channel, aid, self._bus)
+        llm_fn = (make_bound_llm_fn(host, binding) if graph is not None else
+            make_gui_llm_fn(mind, channel, aid, self._bus,
+            user_image_lease=action._user_image_lease,
+            _continuation_invoke=(lambda call: host.invoke_attempt(binding, call))
+                if binding is not None else None))
 
         # Tool callable: inject action_id for ask_user/SSE routing
-        def _tool_fn(name: str, args: Dict) -> Any:
+        def _tool_fn(name: str, args: Dict, *, body_image_scope=None) -> Any:
+            if graph is not None:
+                self._check_chat_body_entry(entry)
+                return host.invoke_bound_tool(binding, name, args,
+                    body_image_scope=body_image_scope)
             mind.tools._current_action_id = aid
             try:
-                return mind.tools.call(name, **args)
+                if entry is not None:
+                    self._check_chat_body_entry(entry)
+                return mind.tools.call_body_owned(name, args, body_image_scope,
+                    _continuation_client=client)
             finally:
                 mind.tools._current_action_id = None
 
@@ -918,33 +1319,111 @@ class UnifiedExecutor:
         ).get("contour") or "conscious"
         agent = AgentExecutor(
             llm_fn=llm_fn, tool_fn=_tool_fn, config=cfg,
-            unified_executor=self,
+            body_screen_text_delivery=(None if binding is not None or action._user_image_lease is not None
+                                       else getattr(mind, "body_screen_text_delivery", None)),
+            body_image_delivery=(None if binding is not None or action._user_image_lease is not None
+                                 else getattr(mind, "body_image_delivery", None)),
+            unified_executor=(host.contour(binding) if binding else self),
             contour=action_contour,
         )
 
-        # Execute
-        try:
-            log.action("executor",
-                       f"ReAct(chat-api) start: max_steps={max_steps}, "
-                       f"tools={len(tools) if tools else 0}, "
-                       f"sys_len={len(system)}")
-            result = agent.execute(
-                messages=messages,
-                tools=tools or None,
-                interrupt_fn=_interrupted,
-                on_step=adapter.on_step,
-                on_tool_call=adapter.on_tool_call,
-                on_tool_result=adapter.on_tool_result,
-                on_content=adapter.on_content,
-                on_before_llm=adapter.on_before_llm,
-                on_no_tool_calls=adapter.on_no_tool_calls,
-                on_token=adapter.on_token,
-            )
-        except PreemptionError:
-            # Preserve loop state for later resume
-            action.state["messages"] = messages
-            raise
+        if adapter_state is not None:
+            adapter.restore_state(adapter_state)
+        callbacks = {name: getattr(adapter, name) for name in (
+            'on_step', 'on_tool_call', 'on_tool_result', 'on_content',
+            'on_before_llm', 'on_no_tool_calls', 'on_token')}
+        if binding is not None:
+            callbacks = {name: host.publication(binding, cb) for name, cb in callbacks.items()}
+        callbacks['interrupt_fn'] = _interrupted
+        return agent, adapter, callbacks
 
+    def _continue_body_chat(self, binding):
+        entry = self._chat_body_entry(binding.action,
+            _retained_entry=getattr(binding, '_retained_entry', None))
+        if entry is None or entry[1] is not binding:
+            raise RuntimeError('body-host-entry')
+        host, binding, client = self._check_chat_body_entry(entry)
+        root = entry.controller
+        try:
+            state, adapter_state, descriptor = host.resume(binding)
+            self._check_chat_body_entry(entry)
+            action, mind = binding.action, self._mind
+            graph = host.graph(binding) if binding.graph is not None else None
+            if graph is not None:
+                tools = graph.schemas()
+                if descriptor['system'] != graph.initial_messages()[0]['content']:
+                    raise RuntimeError('body-graph-descriptor')
+            else:
+                tools = mind.tools.get_ollama_tools(['body_request'], _continuation_client=client)
+            agent, adapter, callbacks = self._build_chat_agent(
+                action, descriptor['max_steps'], mind, action.id, action.channel,
+                self._bus._feed, adapter_state=adapter_state, _body_entry=entry)
+            self._run_chat_agent(action, agent, adapter, callbacks, state.messages,
+                tools, descriptor['system'], descriptor['max_steps'], state=state, _body_entry=entry)
+        except Exception:
+            # A retained continuation never escapes into ordinary error handling.
+            from body_policy_owner import _Controller
+            try:
+                host.abort(binding)
+            except Exception:
+                # Failed retirement remains unresolved custody for canonical close.
+                pass
+            finally:
+                if type(root) is _Controller:
+                    root._local_stop()
+            raise _Suspended() from None
+
+    def _run_chat_agent(self, action, agent, adapter, callbacks, messages,
+                        tools, system, max_steps, *, state=None, _body_entry=None):
+        from agent_run_state import BodySuspended, Completed
+        entry = _body_entry if _body_entry is not None else self._chat_body_entry(action)
+        host, binding, client = entry if entry is not None else (None, None, None)
+        if entry is not None:
+            self._check_chat_body_entry(entry)
+        if binding is None:
+            try:
+                result = agent.execute(messages=messages, tools=tools or None, **callbacks)
+            except PreemptionError:
+                action.state['messages'] = messages
+                raise
+        else:
+            policy = host.policy(binding)
+            if state is None:
+                outcome = agent.execute_continuable(messages, tools=tools or None,
+                    policy=policy, **callbacks)
+            else:
+                outcome = agent.continue_run(state, tools=tools or None,
+                    policy=policy, **callbacks)
+            self._check_chat_body_entry(entry)
+            if not host.publishable(binding):
+                raise _Suspended()
+            if type(outcome) is BodySuspended:
+                host.seal(binding, outcome, adapter, {
+                    'system': system, 'max_steps': max_steps,
+                    'source': action.payload.get('source', 'gui'),
+                    'chain': action.payload.get('chain')})
+            if type(outcome) is not Completed:
+                raise RuntimeError('body-host-result')
+            result = outcome.result
+        if binding is not None:
+            self._check_chat_body_entry(entry)
+            def finalize():
+                self._finalize_chat(action, adapter, result, system, _body_entry=entry)
+                self._check_chat_body_entry(entry)
+                if binding.action_handle is not None:
+                    try:
+                        binding.action_handle.complete()
+                    except Exception:
+                        pass
+            host.finish(binding, finalize)
+        else:
+            self._finalize_chat(action, adapter, result, system)
+
+    def _finalize_chat(self, action, adapter, result, system, *, _body_entry=None):
+        entry = _body_entry if _body_entry is not None else self._chat_body_entry(action)
+        if entry is not None:
+            self._check_chat_body_entry(entry)
+        mind, aid, channel, feed = self._mind, action.id, action.channel, self._bus._feed
         # Finalize
         final_text = adapter.last_content or result.response or ""
 
@@ -952,26 +1431,38 @@ class UnifiedExecutor:
             self._bus.emit("done", {
                 "done": True, "full": final_text,
             }, channel=channel, action_id=aid)
+            if entry is not None:
+                self._check_chat_body_entry(entry)
             mind.context.add_to_history("koan", final_text)
+            if entry is not None:
+                self._check_chat_body_entry(entry)
             action.result = {"response": final_text}
         else:
             # No text produced — emit done without full to avoid
             # overwriting any already-rendered content in GUI.
             self._bus.emit_done(action_id=aid, channel=channel)
+            if entry is not None:
+                self._check_chat_body_entry(entry)
             action.result = {"response": ""}
 
         # Error/cancellation notices
         if result.loop_detected:
             err = "\n\n⚠️ Обнаружено зацикливание. Задача прервана."
             adapter.accumulated_log.append(err)
+            if entry is not None:
+                self._check_chat_body_entry(entry)
             self._bus.emit_token(err, action_id=aid, channel=channel)
         elif result.max_steps_hit:
             err = "\n\nДостигнут лимит шагов агента."
             adapter.accumulated_log.append(err)
+            if entry is not None:
+                self._check_chat_body_entry(entry)
             self._bus.emit_token(err, action_id=aid, channel=channel)
         elif not result.ok and result.error and not result.cancelled:
             err = f"\n\n⚠️ {result.error}"
             adapter.accumulated_log.append(err)
+            if entry is not None:
+                self._check_chat_body_entry(entry)
             self._bus.emit_token(err, action_id=aid, channel=channel)
 
         # ── Feed entry ──
@@ -1005,6 +1496,8 @@ class UnifiedExecutor:
             _contexts = list(action.payload.get("contexts") or [])
             if adapter.collected_screenshot_contexts:
                 _contexts.extend(adapter.collected_screenshot_contexts)
+            if entry is not None:
+                self._check_chat_body_entry(entry)
             feed.push("koan_response", _title, _body, source="koan",
                       data=_data,
                       chain=action.payload.get("chain"),
@@ -1015,7 +1508,7 @@ class UnifiedExecutor:
                f"ok={result.ok})")
 
         # ── Reuse-signal: bump use_count on world_facts the agent actually used ──
-        if result.used_world_fact_ids:
+        if result.used_world_fact_ids and entry is None:
             try:
                 mind.tools.call(
                     "world_fact_record_use",

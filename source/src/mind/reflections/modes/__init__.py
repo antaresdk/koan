@@ -1,4 +1,4 @@
-﻿"""
+"""
 modes package — все режимы фонового цикла Koan.
 
 Разбит из монолитного modes.py (~4191 строк) на фокусные модули:
@@ -32,7 +32,6 @@ from .monitor import MonitorMixin
 from .channel_sync import ChannelSyncMixin
 from .device_patterns import DevicePatternsMixin
 from .device_learn import DeviceLearnMixin
-from .resource_learn import ResourceLearnMixin
 from .recipe_builder import RecipeBuilderMixin
 from .goals_planner import GoalsPlannerMixin
 
@@ -55,7 +54,6 @@ class ModesMixin(
     SelfReviewMixin,
     DevicePatternsMixin,
     DeviceLearnMixin,
-    ResourceLearnMixin,
     RecipeBuilderMixin,
     GoalsPlannerMixin,
     BaseMixin,
@@ -63,4 +61,4 @@ class ModesMixin(
     """Composed mixin: все режимы фонового цикла Koan."""
 
 
-__all__ = ["ModesMixin", "ResourceLearnMixin"]
+__all__ = ["ModesMixin"]

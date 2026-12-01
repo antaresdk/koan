@@ -186,26 +186,6 @@ def inventory_lookup(
     return matched[: max(0, int(limit))]
 
 
-def signal_window_recent(
-    *,
-    signal_window,
-    seconds: int = 60,
-    kinds: Optional[Sequence[str]] = None,
-) -> List[Dict[str, Any]]:
-    """Read-only slice of in-memory signal window. Returns raw events."""
-    if signal_window is None:
-        return []
-    import time
-    now_ts = time.time()
-    events = []
-    try:
-        events = list(signal_window.range(now_ts - max(1, int(seconds)), now_ts))
-    except Exception:
-        return []
-    if kinds:
-        kinds_set = {str(k) for k in kinds}
-        events = [e for e in events if e.get("kind") in kinds_set]
-    return events
 
 
 def world_fact_record_use(
@@ -354,7 +334,6 @@ __all__ = [
     "world_facts_about",
     "episodes_for_subject",
     "inventory_lookup",
-    "signal_window_recent",
     "world_fact_record_use",
     "curiosity_propose",
 ]

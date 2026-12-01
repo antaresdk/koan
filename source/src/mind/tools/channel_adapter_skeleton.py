@@ -2,7 +2,7 @@
 
 ``build_channel_adapter_plugin(spec) -> str`` takes a spec dict and returns
 a ready-to-write Python source file implementing a CHANNEL_ADAPTER plugin.
-The output file, once dropped into ``build/projects/_plugins/`` and picked
+The output file, once dropped into ``build/instruments/created/`` and picked
 up by :class:`PluginLoader`, registers as a channel adapter via the same
 machinery used by the hand-written RSS/Slack/Discord/Telegram-Bot plugins.
 

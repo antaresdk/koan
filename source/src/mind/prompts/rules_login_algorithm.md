@@ -4,9 +4,16 @@ Loop: action → look(mode=read) → analyze → decide → action.
 NEVER two actions in a row without `look` between them.
 
 PREPARATION:
-1. credential_get(service=domain) → username, password, extra.phone, extra.verify_text
+1. credential_get(service=domain) → username, credential_ref, extra.phone, extra.verify_text
 2. knowledge_base_search("login pattern domain") → known pattern
 3. login_sequences_search(domain) → cached steps (success_count >= 2 → replay)
+
+SECRETS: the password value NEVER passes through you.
+credential_get returns `credential_ref`, not the value — there is no tool that returns it.
+Put the ref, not a value, into the tool call: `type field=password secret_ref=<credential_ref>`;
+the plugin resolves it inside the runtime. `text` and `secret_ref` are mutually exclusive.
+If you ever hold a password (the user typed it into the chat), the ONLY call it goes into
+is `credential_save`; after that use the ref. Never ask the user to retype a stored password.
 
 LOOK(mode=read) PROMPT (for every screenshot):
 "Analyze a login page. Answer point by point:
@@ -27,10 +34,11 @@ QR_LOGIN → find "Login another way"/"Other method". If present → click. If N
 QR_ONLY → bring_to_front, notify "Scan the QR code in the app", wait 120s (screenshot every 10s; if URL/title changed → LOGGED_IN)
 METHOD_SELECT → click text="Email" (priority: email > phone > social)
 USERNAME_FORM → type field=username value=login, then click text="Continue"/"Next"
-PASSWORD_FORM → type field=password value=password, then click text="Sign in"/"Log in"
-COMBINED_FORM → type username → screenshot → type password → click "Sign in"
+PASSWORD_FORM → type field=password secret_ref=<credential_ref>, then click text="Sign in"/"Log in"
+COMBINED_FORM → type username → screenshot → type field=password secret_ref=<credential_ref> → click "Sign in"
 2FA_SELECT → click "SMS code" (priority: SMS > email > authenticator→notify_user)
 2FA_CODE → bring_to_front, notify user, wait 120s (screenshot every 10s)
+AUTO_LOGIN_UNKNOWN_FIELD (auto_login returned needs_human, obstacle=unknown_field) → the saved procedure has a field that is neither login nor password (usually a one-time code); its value is never stored → same as 2FA_CODE, do not guess a value
 CAPTCHA_CHECKBOX → click text="Continue" or click_xy using coords from look(mode=locate)
 CAPTCHA_VISUAL (images/puzzle/slider) → bring_to_front, notify, wait 120s
 ANTIBOT ("verifying you are human" + button) → click "Continue" (do NOT notify)

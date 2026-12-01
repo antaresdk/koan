@@ -42,6 +42,10 @@ from pathlib import Path
 from typing import Dict, Any, Optional, List
 
 from logger import log
+from credentials import is_system_secret, service_from_ref
+from .tool_access import (
+    LAYER_CREATED, ToolAccess, created_code_violations, scoped,
+)
 
 
 class KoanBridge:
@@ -135,6 +139,10 @@ class KoanBridge:
         """Обновить сущность (title=, description=, data=)."""
         return self.call("entity_update", type=type, id=id, **kw)
 
+    def get_data_root(self):
+        """Return the configured local data root without dispatching a tool."""
+        return self._tools_manager.data_root
+
     def entity_list(self, type: str, **kw) -> dict:
         """Список сущностей."""
         return self.call("entity_list", type=type, **kw)
@@ -175,6 +183,46 @@ class KoanBridge:
         """Получить сохранённые учётные данные."""
         return self.call("credential_get", service=name, **kw)
 
+    def credential_resolve(self, ref_or_service: str) -> str:
+        """Приватный путь значения (T-1092): пароль по ref/имени сервиса.
+
+        Мимо `self.call` — то есть мимо `dispatcher.call` и всех точек эмиссии,
+        которые он кормит (лента, журнал, SSE, `failure_lessons`). НЕ инструмент:
+        не проходит белый список `ALLOWED_TOOLS`, потому что вызывается не через
+        `call()`, а напрямую методом моста (план ARCH-1092 §«Фасад для плагинов»).
+
+        Системный секрет рантайма (класс `koan.*`, план ARCH-1093) фасад не
+        разворачивает — пустая строка. Ключ псевдонимизации плагину выдаётся
+        атрибутом `koan.device_hmac_key`, это и есть легитимный канал.
+        """
+        if is_system_secret(service_from_ref(ref_or_service)):
+            return ""
+        cs = getattr(self._tools_manager, "credential_store", None)
+        if cs is None or not hasattr(cs, "resolve_ref"):
+            return ""
+        try:
+            return cs.resolve_ref(ref_or_service)
+        except Exception:
+            return ""
+
+    def credential_resolve_extra(self, ref_or_service: str) -> dict:
+        """Приватный путь значения (T-1092): полный `extra` по ref/имени сервиса.
+
+        Нужен плагинам, читающим секреты не из `password`, а из `extra`
+        (`hmac_key`, `access_token`, `refresh_token`, `api_hash`). Те же два
+        запрета, что и у `credential_resolve`, и тот же гейт класса `koan.*`
+        (план ARCH-1093) — пустой dict.
+        """
+        if is_system_secret(service_from_ref(ref_or_service)):
+            return {}
+        cs = getattr(self._tools_manager, "credential_store", None)
+        if cs is None or not hasattr(cs, "resolve_extra"):
+            return {}
+        try:
+            return cs.resolve_extra(ref_or_service)
+        except Exception:
+            return {}
+
     def net_http(self, url: str, **kw) -> dict:
         """HTTP-запрос (GET/POST)."""
         return self.call("net_http", url=url, **kw)
@@ -193,11 +241,14 @@ class PluginLoader:
     """Загрузчик плагинов и инструкций.
 
     Двухуровневая архитектура:
-      BASE     — неизменяемые плагины, вкомпилированные в exe (base_plugins/)
-      EXTENSION — наращиваемые плагины в _plugins/ (Koan может редактировать)
+      BASE     — неизменяемые плагины из папки инструментов: base_plugins/ и plugins/
+                 (koan/instruments из исходников, build/instruments в сборке; не exe)
+      EXTENSION — наращиваемые плагины в plugins_dir (Koan может редактировать;
+                 в сборке это build/instruments/created, ребилд его обнуляет)
 
     Порядок загрузки: base → extension (одноимённые TOOL_NAME — extension перекрывает base).
     Если extension ломается — автоматический откат на base-версию.
+    Плагин без описания TOOL_DESCRIPTION не регистрируется (T-3460).
     """
 
     def __init__(self, plugins_dir: str, workspace: str = None,
@@ -209,15 +260,19 @@ class PluginLoader:
         # EntityManager reference — set via set_entity_manager() during wiring
         self._entity_manager = None
 
-        # ── BASE plugins dir — внутри exe (_internal/base_plugins) или source ──
+        # ── BASE plugins dirs — папки инструментов, а не exe (ARCH-3437 С2, T-3440) ──
+        # Из исходников: koan/instruments/base_plugins и koan/instruments/plugins;
+        # в сборке: build/instruments/base_plugins и build/instruments/plugins.
+        # Пакет base_plugins становится импортируемым — плагины зовут его по имени.
+        from instruments_path import base_plugin_dirs, ensure_instruments_on_path
+        ensure_instruments_on_path()
         if base_plugins_dir:
-            self._base_dir = Path(base_plugins_dir)
-        elif getattr(sys, 'frozen', False):
-            # PyInstaller: _internal/base_plugins (--add-data)
-            self._base_dir = Path(sys._MEIPASS) / "base_plugins"
+            self._base_dirs = [Path(base_plugins_dir)]
         else:
-            # Dev mode: source/src/mind/base_plugins/
-            self._base_dir = Path(__file__).parent.parent / "base_plugins"
+            self._base_dirs = base_plugin_dirs()
+        self._base_dir = self._base_dirs[0]
+        # Плагины, которым отказано в регистрации: путь -> {name, reason} (T-3460).
+        self._unregistered: Dict[str, Dict[str, str]] = {}
 
         self._plugins: Dict[str, Dict[str, Any]] = {}      # name -> {module, description, args, path, layer}
         self._base_plugins: Dict[str, Dict[str, Any]] = {}  # name -> base version (для fallback)
@@ -300,13 +355,22 @@ class PluginLoader:
         loaded_ext = 0
         loaded_instructions = 0
 
+        self.__dict__.setdefault("_unregistered", {}).clear()
+
         # ═══════ Фаза 1: BASE — неизменяемый слой ═══════
-        if self._base_dir and self._base_dir.exists():
-            for py_file in self._iter_plugin_paths(self._base_dir):
+        for base_dir in self._existing_base_dirs():
+            for py_file in self._iter_plugin_paths(base_dir):
                 try:
                     plugin = self._load_file(py_file)
                     if plugin:
                         name = plugin["name"]
+                        if name in self._base_plugins:
+                            log.warn(
+                                "plugins",
+                                f"[base] {py_file} повторяет имя {name} из "
+                                f"{self._base_plugins[name]['path']} — оставлен первый",
+                            )
+                            continue
                         plugin["layer"] = "base"
                         self._base_plugins[name] = plugin
                         self._plugins[name] = plugin
@@ -316,8 +380,10 @@ class PluginLoader:
                     log.error("plugins", f"[base] Ошибка загрузки {py_file.name}: {e}")
 
             # Base инструкции (.md)
-            for md_file in sorted(self._base_dir.glob("*.md")):
+            for md_file in sorted(base_dir.glob("*.md")):
                 if md_file.name.startswith("_"):
+                    continue
+                if md_file.stem in self._base_instructions:
                     continue
                 try:
                     text = md_file.read_text(encoding="utf-8").strip()
@@ -333,7 +399,7 @@ class PluginLoader:
         if self.plugins_dir.exists():
             for py_file in self._iter_plugin_paths(self.plugins_dir):
                 try:
-                    plugin = self._load_file(py_file)
+                    plugin = self._load_file(py_file, layer="extension")
                     if plugin:
                         name = plugin["name"]
                         plugin["layer"] = "extension"
@@ -390,6 +456,10 @@ class PluginLoader:
 
         return total
 
+    def _existing_base_dirs(self) -> List[Path]:
+        """Папки базового слоя, которые есть на диске, по порядку."""
+        return [folder for folder in self._base_dirs if folder and folder.exists()]
+
     def _iter_plugin_paths(self, directory: Path):
         """Итератор по путям плагинов в директории.
 
@@ -406,12 +476,24 @@ class PluginLoader:
             elif entry.is_dir() and (entry / "__init__.py").is_file():
                 yield entry
 
-    def _load_file(self, path: Path) -> Optional[Dict[str, Any]]:
+    def _load_file(self, path: Path, layer: Optional[str] = None) -> Optional[Dict[str, Any]]:
         """Загрузить один плагин. `path` — файл `*.py` или директория-пакет.
 
         Для пакета (директории с `__init__.py`) модуль загружается так,
         чтобы внутри работали относительные импорты (`from . import x`).
+
+        Плагин, созданный собранным Koan (`layer="extension"`), до исполнения проходит
+        проверку кода: обход моста — к базе, ключам, файлам, внутренностям моста —
+        отказ в регистрации (ARCH-3437 С12, T-3449).
         """
+        if layer == LAYER_CREATED:
+            violations = created_code_violations(path)
+            if violations:
+                reason = "код обходит мост: " + "; ".join(violations[:5])
+                self.__dict__.setdefault("_unregistered", {})[str(path)] = {
+                    "name": path.stem, "reason": reason}
+                log.warn("plugins", f"{path.name}: не зарегистрирован — {reason}")
+                return None
         is_package = path.is_dir()
         module_name = f"koan_plugin_{path.stem if is_package else path.stem}"
 
@@ -452,8 +534,16 @@ class PluginLoader:
         if not callable(run_func):
             log.warn("plugins", f"{path.name}: отсутствует функция run()")
             return None
-        if not description:
-            description = f"Плагин {name}"
+        # Жёсткая регистрация (слово владельца 2026-11-13, T-3460): описание — условие
+        # регистрации. По нему строится индекс подбора инструментов, и по нему слабая
+        # модель находит инструмент; без описания плагина нет в списке инструментов.
+        if not isinstance(description, str) or not description.strip():
+            reason = "нет описания TOOL_DESCRIPTION" if description is None else "пустое описание TOOL_DESCRIPTION"
+            self.__dict__.setdefault("_unregistered", {})[str(path)] = {"name": name, "reason": reason}
+            sys.modules.pop(module_name, None)
+            log.warn("plugins", f"{path.name}: не зарегистрирован — {reason}")
+            return None
+        description = description.strip()
 
         # Опциональный кастомный таймаут
         tool_timeout = getattr(module, "TOOL_TIMEOUT", None)
@@ -603,7 +693,7 @@ class PluginLoader:
 
         key = info["channel_key"]
         factory = info["factory"]
-        bridge = getattr(self, "_koan_bridge", None)
+        bridge = self.bridge_for(plugin_name, plugin)
 
         # Build adapter instance: try factory(koan=bridge), then factory().
         try:
@@ -671,10 +761,20 @@ class PluginLoader:
     # ─── Entity sync ───
 
     def set_entity_manager(self, em):
-        """Set EntityManager reference for plugin metadata sync."""
+        """Set EntityManager reference for plugin metadata sync.
+
+        Плагины найдены `scan()` раньше, чем появилось хранилище, поэтому здесь же они
+        пишутся в сущности `plugins`: без записи `_increment_call_stats` вызовы не считает,
+        и карточка инструмента в окне не знает, сколько раз его звали (T-3467).
+        """
         self._entity_manager = em
         if self._koan_bridge is not None:
             self._koan_bridge._entity_manager = em
+        if em is not None and self._plugins:
+            try:
+                self._sync_to_entities()
+            except Exception as e:
+                log.warn("plugins", f"Сущности plugins при старте не записаны: {e}")
 
     def _sync_to_entities(self):
         """Sync loaded plugin metadata to EntityManager ('plugins' type).
@@ -815,8 +915,8 @@ class PluginLoader:
 
         # Собираем все плагины (файлы и пакеты) из обоих слоёв
         all_files = []
-        if self._base_dir and self._base_dir.exists():
-            for py_file in self._iter_plugin_paths(self._base_dir):
+        for base_dir in self._existing_base_dirs():
+            for py_file in self._iter_plugin_paths(base_dir):
                 all_files.append((py_file, "base"))
         if self.plugins_dir.exists():
             for py_file in self._iter_plugin_paths(self.plugins_dir):
@@ -887,7 +987,7 @@ class PluginLoader:
             name = item["name"]
             has_md = (
                 (self.plugins_dir / f"{name}.md").exists()
-                or (self._base_dir and (self._base_dir / f"{name}.md").exists())
+                or any((base_dir / f"{name}.md").exists() for base_dir in self._existing_base_dirs())
             )
             if not has_md:
                 undocumented.append(name)
@@ -903,6 +1003,11 @@ class PluginLoader:
             "undocumented": undocumented,
             "base_count": base_count,
             "extension_count": ext_count,
+            # Отказано в регистрации при последнем scan(): их нет в списке инструментов (T-3460).
+            "unregistered": [
+                {"path": path, **info}
+                for path, info in sorted(getattr(self, "_unregistered", {}).items())
+            ],
         }
 
         if stubs or broken:
@@ -958,7 +1063,7 @@ class PluginLoader:
             path = Path(plugin["path"])
             if path.exists() and plugin.get("layer") == "extension":
                 try:
-                    new_plugin = self._load_file(path)
+                    new_plugin = self._load_file(path, layer="extension")
                     if new_plugin:
                         new_plugin["layer"] = "extension"
                         self._plugins[name] = new_plugin
@@ -1014,6 +1119,15 @@ class PluginLoader:
         self._koan_bridge._entity_manager = self._entity_manager
         log.ok("plugins", f"Мост Koan активирован ({len(KoanBridge.ALLOWED_TOOLS)} инструментов)")
 
+    def access_for(self, plugin_name: str, plugin: Optional[Dict[str, Any]] = None) -> ToolAccess:
+        """Список допуска плагина: объявление `TOOL_ACCESS` и правила его слоя (С12)."""
+        plugin = plugin if plugin is not None else self._plugins.get(plugin_name) or {}
+        return ToolAccess.for_module(plugin_name, plugin.get("module"), plugin.get("layer") or "")
+
+    def bridge_for(self, plugin_name: str, plugin: Optional[Dict[str, Any]] = None):
+        """Мост одного плагина — общий мост, суженный по его списку допуска (С12)."""
+        return scoped(getattr(self, "_koan_bridge", None), self.access_for(plugin_name, plugin))
+
     def run_autostart_plugins(self):
         """Запустить плагины с TOOL_AUTOSTART=True в фоновом потоке.
 
@@ -1058,9 +1172,9 @@ class PluginLoader:
         # Убираем plugin_name из kwargs если LLM передал его (дублирует позиционный аргумент)
         kwargs.pop("plugin_name", None)
 
-        # Инжектим мост Koan в kwargs если доступен
+        # Инжектим мост Koan, суженный по списку допуска плагина (ARCH-3437 С12)
         if self._koan_bridge is not None:
-            kwargs["koan"] = self._koan_bridge
+            kwargs["koan"] = self.bridge_for(plugin_name)
 
         plugin = self._plugins[plugin_name]
         # Per-plugin timeout: если плагин объявил TOOL_TIMEOUT, используем его
@@ -1310,7 +1424,7 @@ class PluginLoader:
         # Ищем по stem (имя файла/директории без .py)
         for py_file in self._iter_plugin_paths(self.plugins_dir):
             try:
-                plugin = self._load_file(py_file)
+                plugin = self._load_file(py_file, layer="extension")
                 if plugin and plugin["name"] == name:
                     ext_path = py_file
                     break

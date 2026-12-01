@@ -54,12 +54,12 @@ class InboxProcessor:
     def __init__(
         self,
         *,
-        signal_window,
+        on_inbox_message,
         sources: Iterable[InboxSource],
         max_events_per_scan: int = DEFAULT_MAX_EVENTS_PER_SCAN,
         source_device_id: str = "host",
     ) -> None:
-        self._sw = signal_window
+        self._deliver = on_inbox_message
         self._sources = list(sources)
         self._cap = max_events_per_scan
         self._device_id = source_device_id
@@ -71,7 +71,24 @@ class InboxProcessor:
 
     # ── public API ──
 
-    def scan_once(self, *, now_ts: float) -> ScanResult:
+    def scan_once(self, *, now_ts):
+        from copy import deepcopy
+        attributes = ("_snapshots", "_baseline_done", "_state", "_seen", "_scan_count")
+        saved = {key: deepcopy(getattr(self, key)) for key in attributes if hasattr(self, key)}
+        delivery_ts = getattr(self, "_pending_scan_ts", None)
+        if delivery_ts is None:
+            delivery_ts = now_ts
+        self._pending_scan_ts = delivery_ts
+        try:
+            result = self._scan_once(now_ts=delivery_ts)
+            self._pending_scan_ts = None
+            return result
+        except Exception:
+            for key, value in saved.items():
+                setattr(self, key, value)
+            raise
+
+    def _scan_once(self, *, now_ts: float) -> ScanResult:
         scan_is_first_overall = self._scan_count == 0
         self._scan_count += 1
 
@@ -95,8 +112,8 @@ class InboxProcessor:
                 msg_id = self._coerce_id(row.get("id"))
                 if not msg_id or msg_id in seen:
                     continue
-                seen.add(msg_id)
                 if is_baseline:
+                    seen.add(msg_id)
                     # Baseline pass: never emit, just record ids so the next
                     # scan only fires on truly new arrivals.
                     continue
@@ -106,6 +123,7 @@ class InboxProcessor:
                 sid = self._emit(src=src, row=row, now_ts=now_ts)
                 if sid is not None:
                     emitted.append(sid)
+                seen.add(msg_id)
                 global_emitted += 1
                 new_msgs += 1
 
@@ -136,8 +154,8 @@ class InboxProcessor:
         row: dict[str, Any],
         now_ts: float,
     ) -> Optional[str]:
-        if self._sw is None:
-            return None
+        if self._deliver is None:
+            raise RuntimeError("canonical importer unavailable")
         ts = float(row.get("ts", now_ts) or now_ts)
         sender = self._truncate(row.get("sender", ""), SENDER_TRUNCATE_CHARS)
         subject = self._truncate(row.get("subject", ""), SUBJECT_TRUNCATE_CHARS)
@@ -157,17 +175,10 @@ class InboxProcessor:
             payload["priority"] = self._coerce_id(row.get("priority"))
         if "unread" in row:
             payload["unread"] = bool(row.get("unread"))
-        try:
-            ev = self._sw.write(
-                kind="external_signal",
-                ts=ts,
-                source_device_id=self._device_id,
-                payload=payload,
-                provenance={"source": "inbox_processor"},
-            )
-            return getattr(ev, "signal_id", None)
-        except Exception:
-            return None
+        delivery_id = self._deliver(payload, ts=ts, device_id=self._device_id)
+        if not delivery_id:
+            raise RuntimeError("canonical import failed")
+        return str(delivery_id)
 
     @staticmethod
     def _truncate(value: Any, limit: int) -> str:

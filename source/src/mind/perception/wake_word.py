@@ -47,17 +47,17 @@ class WakeResult:
 
 
 class WakeWordRouter:
-    """Routes wake events from PC mic, phone mic, and PTT to signal_window."""
+    """Routes wake events from PC mic, phone mic, and PTT to domain_services."""
 
     def __init__(
         self,
         *,
-        signal_window,
+        domain_services,
         health_probe: Optional[HardwareHealthProbe] = None,
         host_device_id: str = "host",
         min_confidence: float = 0.55,
     ) -> None:
-        self._sw = signal_window
+        self._services = domain_services
         self._health = health_probe
         self._host_id = host_device_id
         self._min_confidence = min_confidence
@@ -85,7 +85,7 @@ class WakeWordRouter:
             payload={"confidence": confidence}, reason="pc_healthy",
         )
         return WakeResult(
-            accepted=True, source="pc_mic", signal_id=sid, reason="pc_healthy",
+            accepted=sid is not None, source="pc_mic", signal_id=sid, reason="pc_healthy",
         )
 
     def on_phone_mic_wake(
@@ -108,7 +108,7 @@ class WakeWordRouter:
             payload={"confidence": confidence}, reason=reason,
         )
         return WakeResult(
-            accepted=True, source="phone_mic", signal_id=sid, reason=reason,
+            accepted=sid is not None, source="phone_mic", signal_id=sid, reason=reason,
         )
 
     def on_ptt_pressed(
@@ -127,7 +127,7 @@ class WakeWordRouter:
             payload={"manual": True}, reason="ptt_manual",
         )
         return WakeResult(
-            accepted=True, source="ptt", signal_id=sid, reason="ptt_manual",
+            accepted=sid is not None, source="ptt", signal_id=sid, reason="ptt_manual",
         )
 
     # ── helpers ──
@@ -146,25 +146,15 @@ class WakeWordRouter:
         payload: dict,
         reason: str,
     ) -> Optional[str]:
-        if self._sw is None:
+        from domain_services import DeliveryMeta, WakeRequest
+        message_id = f"wake:{device_id}:{source}:{ts}"
+        if self._services is None:
             return None
-        full_payload = {
-            "event_type": "wake_word",
-            "source": source,
-            "reason": reason,
-        }
-        full_payload.update(payload)
-        try:
-            ev = self._sw.write(
-                kind="external_signal",
-                ts=ts,
-                source_device_id=device_id,
-                payload=full_payload,
-                provenance={"source": "wake_word_router"},
-            )
-            return getattr(ev, "signal_id", None)
-        except Exception:
-            return None
+        ack = self._services.submit_wake(WakeRequest(
+            DeliveryMeta(message_id, device_id, ts, ts), source,
+            float(payload.get("confidence", 1.0)), reason))
+        return message_id if ack.status in {"accepted", "duplicate"} else None
+
 
 
 __all__ = [

@@ -45,6 +45,16 @@ class CredentialStoreProtocol(Protocol):
 
     def update(self, service: str, **kwargs: Any) -> Dict: ...
 
+    # Приватный путь значения (T-1092, ARCH-1092) и приватный путь записи
+    # системного секрета рантайма класса `koan.*` (T-1093, ARCH-1093).
+    # Ни один из трёх — не инструмент: без схемы, без регистрации, вне
+    # `KoanBridge.ALLOWED_TOOLS`.
+    def resolve_ref(self, ref: str) -> str: ...
+
+    def resolve_extra(self, ref: str) -> Dict: ...
+
+    def put_system_secret(self, service: str, value: str) -> Dict: ...
+
     def is_encrypted(self) -> bool: ...
 
     def vault_size(self) -> int: ...
@@ -263,53 +273,6 @@ class ResourceConnectorProtocol(Protocol):
     def check_all_resources(self, sources: List[Dict], **kwargs: Any) -> List: ...
 
 
-# ═══════════════════════════════════════════════════════════
-#  RG-3 — Resource Graph: Collector contract
-# ═══════════════════════════════════════════════════════════
-
-
-@runtime_checkable
-class CollectorProtocol(Protocol):
-    """Унифицированный коллектор наблюдений для Resource Graph.
-
-    Реализация — обёртки (адаптеры) над существующими плагинами:
-    `satellite_explore`, `web_browser`, `relay event handlers`,
-    `computer_study`. Адаптер разворачивает результат underlying tool
-    в `list[Observation]` для Reconciler.
-
-    Контракт: cheap_check() должен быть быстрым (без сетевых вызовов
-    дольше 1с), full_collect() — может быть медленным.
-    """
-
-    name: str
-
-    def match(self, target: Any) -> bool:
-        """Может ли этот коллектор обработать данный CollectTarget."""
-        ...
-
-    def cheap_check(self, target: Any) -> Any:
-        """Дешёвая проверка → ProbeResult. Вызывается перед full_collect."""
-        ...
-
-    def full_collect(self, target: Any) -> List[Any]:
-        """Полный сбор → list[Observation]. Может быть пустым."""
-        ...
-
-    def reconcile(self, target: Any, observations: List[Any]) -> Any:
-        """Опциональный кастомный reconcile.
-
-        Если коллектор не переопределяет — Reconciler использует общую логику
-        (`resource_reconciler.reconcile_observations`).
-        Должен вернуть `ReconcileReport` или None (тогда применяется default).
-        """
-        ...
-
-
-    def get_resources_status(self) -> List[Dict]: ...
-
-    def close(self) -> None: ...
-
-
 @runtime_checkable
 class ChannelAdapterProtocol(Protocol):
     """Универсальный адаптер канала доставки сообщений.
@@ -460,7 +423,7 @@ class KoanSelfProtocol(Protocol):
     """Koan Self Layer — собственные цели Koan.
 
     Phase 0 включает только сервисную половину: self_goal entities,
-    self_health_signal в signal_window, метрику
+    self_health_signal в предметные сервисы, метрику
     `self_health_red_minutes_per_day`. Авто-починка и peer-протокол
     выключены feature-flag'ами.
     """

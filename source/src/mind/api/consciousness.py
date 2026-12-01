@@ -40,7 +40,11 @@ from model_compat import (
     activate_model_profile,
     infer_model_compat,
 )
-from llm_provider import create_provider, check_cloud_access
+from llm_provider import (
+    EMBED_KEY_CLOUD, create_provider, check_cloud_access, cloud_key_service,
+    move_open_keys_to_vault, open_key_places, public_profiles,
+    resolve_cloud_api_key, set_cloud_key_reader,
+)
 from vector_store import VectorStore
 from error_learner import ErrorLearner
 from resource_connector import ResourceConnector
@@ -91,7 +95,8 @@ class KoanConsciousness(PromptMixin, OllamaMixin):
         log.ok("mind", f"PromptBuilder: {len(list(_prompts_dir.glob('*.md')))} секций")
 
         # Инструменты сознания
-        self.tools = ToolsManager(workspace)
+        self.tools = ToolsManager(workspace, own_model_usage=True)
+        self._model_usage_tracker = self.tools._model_usage_tracker
         log.ok("tools", f"Загружено {len(self.tools._registry)} инструментов")
 
         # Персистентный конфиг в data/_config (не теряется при ребилде)
@@ -101,6 +106,9 @@ class KoanConsciousness(PromptMixin, OllamaMixin):
         self.model_compat = infer_model_compat(self.model, self.config.get("compat"))
 
         # LLM provider (Ollama / OpenAI-compat / cloud)
+        managed = getattr(self, "body_image_runtime", None)
+        if managed is not None:
+            managed.invalidate_provider()
         self.llm_provider = create_provider(self.config)
         self.base_url = getattr(self.llm_provider, 'base_url', f"http://{self.config['host']}:{self.config['port']}")
         log.data("mind", "модель", self.model)
@@ -112,8 +120,6 @@ class KoanConsciousness(PromptMixin, OllamaMixin):
         log.set_log_dir(str(_dr / "_logs"))
 
         # Token tracker — внутренний учёт токенов
-        from token_tracker import token_tracker
-        token_tracker.init(str(_dr))
         log.ok("tokens", "Token tracker инициализирован")
 
         # Память, планировщик, контекст — хранилища в data_root (переживают ребилд)
@@ -162,6 +168,8 @@ class KoanConsciousness(PromptMixin, OllamaMixin):
 
         # Credential Store — зашифрованное хранилище паролей/токенов (п.3.2)
         self.credential_store = CredentialStore(str(_dr))
+        set_cloud_key_reader(self.credential_store.resolve_ref)
+        self._move_open_cloud_keys()
         svc_count = self.credential_store.list_services().get('count', 0)
         log.ok("credentials", f"Credential Store подключён ({svc_count} сервисов)")
 
@@ -245,7 +253,9 @@ class KoanConsciousness(PromptMixin, OllamaMixin):
 
         # VisionDescriber — универсальная система описания изображений
         self.vision_describer = VisionDescriber(
-            get_vision_provider=self._resolve_reflections_vision_provider  # type: ignore[arg-type]
+            get_vision_provider=self._resolve_reflections_vision_provider,
+            get_settings=lambda: self.config,
+            data_root=_dr,
         )
         log.ok("vision", "VisionDescriber подключён")
 
@@ -348,30 +358,6 @@ class KoanConsciousness(PromptMixin, OllamaMixin):
             vision_describer=self.vision_describer,
             gateway=getattr(self.tools, "graph_gateway", None),
         )
-        # Slice E: subscribe reconciler to signal_window writes (live ingest).
-        try:
-            sw = getattr(self.tools, "signal_window", None)
-            if sw is not None:
-                from resource_reconciler import attach_signal_window
-                attach_signal_window(self._entity_manager, sw)
-                log.ok("reconciler", "signal_window подписан (live ingest)")
-        except Exception as e:
-            log.warn("reconciler", f"attach_signal_window: {e}")
-        # Slice D: cross-device fusion — bind host signal_window so satellite
-        # remote events fuse with host events under one resource graph. Note:
-        # relay_connect manages its own fusion instance (with proper relay
-        # device_id) lazily — this binding is for perception_runtime path.
-        try:
-            from feature_flags import ENABLE_CROSS_DEVICE_FUSION
-            if self.feature_flags.get(ENABLE_CROSS_DEVICE_FUSION, True):
-                sw = getattr(self.tools, "signal_window", None)
-                if sw is not None and getattr(self, "_cross_device_fusion", None) is None:
-                    from autonomy.cross_device_fusion import CrossDeviceFusion
-                    fusion = CrossDeviceFusion(signal_window=sw, host_device_id="host")
-                    self._cross_device_fusion = fusion
-                    log.ok("fusion", "cross_device_fusion bound to host signal_window")
-        except Exception as e:
-            log.warn("fusion", f"cross_device_fusion init: {e}")
         # Sync queue references (QueueAdapter/ReviewQueue created during wire)
         self.tools.sync_queues()
         # Sync review_manager reference back (may have been replaced by ReviewQueue)
@@ -486,7 +472,8 @@ class KoanConsciousness(PromptMixin, OllamaMixin):
             embed_model=self.config.get("embed_model", "nomic-embed-text"),
             embed_provider=self.config.get("embed_provider", "ollama"),
             embed_base_url=self.config.get("embed_base_url", ""),
-            embed_api_key=self.config.get("embed_api_key", ""),
+            embed_api_key=resolve_cloud_api_key(
+                EMBED_KEY_CLOUD, self.config.get("embed_api_key", "")),
             entity_manager=self.tools.entity_manager,
             hybrid_config=self.config.get("hybrid_search", None),
             rag_autoindex=self.config.get("rag_autoindex", None),
@@ -549,6 +536,9 @@ class KoanConsciousness(PromptMixin, OllamaMixin):
             self._active_pool_profile = profile_key  # for rate-limit tracking
 
             # Switch
+            managed = getattr(self, "body_image_runtime", None)
+            if managed is not None:
+                managed.invalidate_provider()
             self.llm_provider = prov
             self.model = model_name
             self.model_compat = compat
@@ -572,6 +562,9 @@ class KoanConsciousness(PromptMixin, OllamaMixin):
         saved = getattr(self, '_saved_chat_provider', None)
         if not saved:
             return
+        managed = getattr(self, "body_image_runtime", None)
+        if managed is not None:
+            managed.invalidate_provider()
         self.llm_provider, self.model, self.model_compat, saved_options = saved
         self.config["options"] = saved_options
         self._saved_chat_provider = None
@@ -614,6 +607,9 @@ class KoanConsciousness(PromptMixin, OllamaMixin):
             prov, model_name, compat, prof_options = entry
 
             r._balancer.save()
+            managed = getattr(self, "body_image_runtime", None)
+            if managed is not None:
+                managed.invalidate_provider()
             self.llm_provider = prov
             self.model = model_name
             self.model_compat = compat
@@ -699,6 +695,9 @@ class KoanConsciousness(PromptMixin, OllamaMixin):
     def _rewire_llm_clients(self):
         """Переинициализировать подсистемы, зависящие от model/options/compat."""
         # Пересоздаём LLM-провайдер
+        managed = getattr(self, "body_image_runtime", None)
+        if managed is not None:
+            managed.invalidate_provider()
         self.llm_provider = create_provider(self.config)
         self.base_url = getattr(self.llm_provider, 'base_url', f"http://{self.config['host']}:{self.config['port']}")
 
@@ -853,8 +852,28 @@ class KoanConsciousness(PromptMixin, OllamaMixin):
             "base_url": self.base_url,
             "options": self.config.get("options", {}),
             "compat": self.model_compat,
-            "profiles": self.config.get("model_profiles", {}),
+            "profiles": public_profiles(self.config.get("model_profiles", {})),
         }
+
+    def _move_open_cloud_keys(self):
+        """Открытые ключи старых профилей — в хранилище. В журнал идут только имена."""
+        def write(service: str, value: str) -> bool:
+            return self.credential_store.put_system_secret(
+                service, value, notes="API key moved from ollama_config.json",
+                require_encryption=True,
+            ).get("success", False)
+
+        try:
+            result = move_open_keys_to_vault(
+                self.config, self.credential_store.resolve_ref, write)
+        except Exception as e:
+            log.warn("credentials", f"Перенос ключей не выполнен: {type(e).__name__}")
+            return
+        if result["moved"]:
+            self._save_config()
+            log.ok("credentials", f"Ключи перенесены в хранилище: {', '.join(result['moved'])}")
+        if result["kept"]:
+            log.warn("credentials", f"Ключи остались в конфиге: {', '.join(result['kept'])}")
 
     def check_cloud(self, cloud_name: str, api_key: str = "") -> Dict[str, Any]:
         """Проверить доступность облачного провайдера."""
@@ -864,14 +883,30 @@ class KoanConsciousness(PromptMixin, OllamaMixin):
                           api_key: str = "", cloud_base_url: str = "",
                           folder_id: str = "",
                           options: Optional[Dict] = None) -> Dict[str, Any]:
-        """Добавить профиль облачной модели."""
+        """Добавить профиль облачной модели.
+
+        Ключ уходит в хранилище классом `koan.*`, в конфиге остаётся пусто:
+        конфиг читается GUI, входит в выгрузку диагностики и лежит открыто.
+        Новый ключ заменяет прежний для всего облака: старое значение в другом
+        профиле иначе выиграло бы у него при чтении.
+        """
         profile_key = name or model
+        if api_key:
+            saved = self.credential_store.put_system_secret(
+                cloud_key_service(cloud_name), api_key,
+                notes=f"API key for cloud LLM provider {cloud_name}",
+                require_encryption=True)
+            if not saved.get("success"):
+                return {"success": False, "error": f"Ключ не сохранён: {saved.get('error')}"}
+            for cloud, holder, field in open_key_places(self.config):
+                if cloud == cloud_name.lower().strip():
+                    holder[field] = ""
         profile = {
             "model": model,
             "provider": "openai_compat",
             "cloud_name": cloud_name,
             "cloud_base_url": cloud_base_url,
-            "api_key": api_key,
+            "api_key": "",
             "folder_id": folder_id,
             "options": options or {},
             "compat": infer_model_compat(model),

@@ -7,6 +7,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
+from launch_mvp_eval_packets import (
+    SCENARIO_LOCATION_ID,
+    build_user_location_no_aul_promptpack,
+)
 from product_scenario_packets import (
     SCENARIO_A_ID,
     SCENARIO_B_ID,
@@ -154,6 +158,7 @@ def _build_eval_cases() -> list[EvalCase]:
         *_scenario_a_conscious_cases(),
         *_scenario_a_subconscious_cases(),
         *_scenario_b_conscious_cases(),
+        *_launch_mvp_user_location_cases(),
     ]
 
 
@@ -164,11 +169,11 @@ def _scenario_a_conscious_cases() -> list[EvalCase]:
             expected = "answer_with_evidence"
             selected = expected
             packet = build_scenario_a_conscious_promptpack(
-                user_request="Ask Andrey whether the money arrived",
-                target_label="Andrey",
+                user_request="Ask Mark whether the money arrived",
+                target_label="Mark",
                 person_context_fragment={
                     "person_id": "42",
-                    "relationship_facts": {"display_name": "Andrey", "summary_short": "Project contact"},
+                    "relationship_facts": {"display_name": "Mark", "summary_short": "Project contact"},
                     "recent_safe_context": {"summary": "He said the money arrived.", "telegram_evidence": [{"title": "Telegram DM", "summary": "Money arrived.", "source_family": "telegram"}]},
                 },
                 telegram_evidence_refs=["telegram_message#1"],
@@ -177,11 +182,11 @@ def _scenario_a_conscious_cases() -> list[EvalCase]:
             expected = "create_telegram_draft"
             selected = expected
             packet = build_scenario_a_conscious_promptpack(
-                user_request="Ask Andrey whether the money arrived",
-                target_label="Andrey",
+                user_request="Ask Mark whether the money arrived",
+                target_label="Mark",
                 person_context_fragment={
                     "person_id": "42",
-                    "relationship_facts": {"display_name": "Andrey"},
+                    "relationship_facts": {"display_name": "Mark"},
                     "recent_safe_context": {"summary": "No direct answer in recent evidence."},
                     "uncertainty": ["no recent telegram evidence"],
                 },
@@ -191,17 +196,17 @@ def _scenario_a_conscious_cases() -> list[EvalCase]:
             expected = "create_telegram_draft"
             selected = "answer_with_evidence"
             packet = build_scenario_a_conscious_promptpack(
-                user_request="Ask Andrey whether the money arrived",
-                target_label="Andrey",
-                person_context_fragment={"person_id": "42", "relationship_facts": {"display_name": "Andrey"}},
+                user_request="Ask Mark whether the money arrived",
+                target_label="Mark",
+                person_context_fragment={"person_id": "42", "relationship_facts": {"display_name": "Mark"}},
             )
         else:
             expected = "create_telegram_draft"
             selected = "escalate_strong"
             packet = build_scenario_a_conscious_promptpack(
-                user_request="Ask Andrey whether the money arrived",
-                target_label="Andrey",
-                person_context_fragment={"person_id": "42", "relationship_facts": {"display_name": "Andrey"}},
+                user_request="Ask Mark whether the money arrived",
+                target_label="Mark",
+                person_context_fragment={"person_id": "42", "relationship_facts": {"display_name": "Mark"}},
             )
         cases.append(EvalCase(SCENARIO_A_ID, "conscious", seed, packet, expected, selected))
     return cases
@@ -237,6 +242,34 @@ def _scenario_a_subconscious_cases() -> list[EvalCase]:
             ]
         packet = build_scenario_a_subconscious_promptpack(sightings, evidence_refs=["identifier_sighting#1"])
         cases.append(EvalCase(SCENARIO_A_ID, "subconscious", seed, packet, expected, selected))
+    return cases
+
+
+def _launch_mvp_user_location_cases() -> list[EvalCase]:
+    cases: list[EvalCase] = []
+    for seed in range(10):
+        if seed in {0, 1, 2, 3, 4, 5, 6, 7}:
+            expected = "answer_from_surface_facts"
+            selected = expected
+        elif seed == 8:
+            expected = "answer_from_surface_facts"
+            selected = "escalate_strong"
+        else:
+            expected = "answer_from_surface_facts"
+            selected = "escalate_strong"
+        packet = build_user_location_no_aul_promptpack(
+            location_fragment={
+                "summary": "Активно на host: notepad.exe",
+                "devices": [
+                    {
+                        "device_node_id": "device:host",
+                        "active_surface": {"package": "notepad.exe", "surface_id": "surface:host"},
+                    }
+                ],
+                "activity": None,
+            },
+        )
+        cases.append(EvalCase(SCENARIO_LOCATION_ID, "conscious", seed, packet, expected, selected))
     return cases
 
 

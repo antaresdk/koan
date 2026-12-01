@@ -41,11 +41,28 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 
-# Parent chain: format ancestry context for prompts
+from logger import log
+
+# Parent chain: build ancestry context for prompts.
+#
+# The guard below is against the MODULE being absent from a build — not against
+# a typo in the name. `from parent_chain import <name>` also raises ImportError
+# when the module is present and the name is not, and that shape of guard hid a
+# misspelled import here for three years. A missing name is now reported at
+# import time instead of being turned into a silent no-op (ROLES.md §0.5).
 try:
-    from parent_chain import format_chain_for_prompt as _format_chain
+    import parent_chain as _parent_chain
 except ImportError:
-    _format_chain = None
+    _parent_chain = None
+    _build_chain_context = None
+else:
+    _build_chain_context = getattr(_parent_chain, "build_chain_context", None)
+    if _build_chain_context is None:
+        log.warn(
+            "entity_executor",
+            "parent_chain imported, but build_chain_context() is missing — "
+            "parent chain enrichment is disabled",
+        )
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -574,28 +591,40 @@ class EntityExecutor:
     def _enrich_with_parent_chain(self, entity: dict, ctx):
         """Append parent chain context to user_prompt if entity has parent.
 
-        Uses parent_chain.format_chain_for_prompt() to render the
+        Uses parent_chain.build_chain_context() to render the
         ancestor tree as LLM-readable text, then appends it to the
         context's user_prompt.
 
         Non-destructive: returns ctx unchanged if no parent or module unavailable.
         """
-        if _format_chain is None:
+        if _build_chain_context is None:
             return ctx
 
-        parent_id = (entity.get("data") or {}).get("parent_id")
+        # parent_id is a column on the entry (internal FK), not a `data` field:
+        # entity_store.add_entry() pops it from kwargs before assembling `data`
+        # (entity_store.py:608). The `data` lookup stays as a fallback for
+        # entries built with an explicit data={...}. Column first.
+        parent_id = (
+            entity.get("parent_id")
+            or (entity.get("data") or {}).get("parent_id")
+        )
         if not parent_id:
             return ctx
 
         try:
-            chain_text = _format_chain(self._em, entity["id"], max_chars=2000)
+            chain_text = _build_chain_context(self._em, entity["id"], max_chars=2000)
             if chain_text and hasattr(ctx, "user_prompt"):
                 ctx.user_prompt = (
                     ctx.user_prompt + "\n\n" + chain_text
                     if ctx.user_prompt else chain_text
                 )
-        except Exception:
-            pass  # Non-critical — skip silently
+        except Exception as e:
+            # Non-critical: enrichment must not break execution. But
+            # best-effort without a trace is the same silence one floor down.
+            log.warn(
+                "entity_executor",
+                f"parent chain enrichment failed for #{entity.get('id')}: {e}",
+            )
         return ctx
 
     def _post_execute_enrich(self, type_id: str, entity_id: int) -> None:

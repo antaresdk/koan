@@ -80,7 +80,11 @@ class ReflectionCRUDMixin:
             entries = [e for e in entries if e.get("data", {}).get("quality") == quality]
 
         total = len(entries)
-        entries = entries[-last_n:]
+        entries = sorted(
+            entries,
+            key=lambda e: (e.get("created_at", ""), e.get("id", 0)),
+            reverse=True,
+        )[:max(last_n, 0)]
 
         items = []
         for e in entries:

@@ -21,7 +21,6 @@ class CopilotQueueMixin:
         "device_patterns",
         "housekeep",
         "knowledge_process",
-        "resource_learn",
         "strategy",
     })
     _SKIP_MODE_RESULT_MARKERS = (
@@ -97,8 +96,7 @@ class CopilotQueueMixin:
                        "chat",
                        # Periodic/system modes — также маршрутизируемы
                        "channel_sync", "device_patterns",
-                       "device_learn", "resource_learn",
-                       "resource_graph_task", "recipe_builder",
+                       "device_learn", "recipe_builder",
                        "goals_planner"}
         clean = {k: bool(v) for k, v in mapping.items() if k in valid_modes}
         # Убираем False-значения

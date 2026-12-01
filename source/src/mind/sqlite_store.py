@@ -14,11 +14,16 @@ Koan SQLite Store — Единый хранилище на SQLite (FTS5 + sqlite
 
 from __future__ import annotations
 
+from core_store_owner import (CoreStoreUnavailable, _acquire_for_database,
+                              _assert_admission_owned)
+
 import json
 import sqlite3
 import struct
 import threading
 import time
+import uuid
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -105,6 +110,33 @@ def _join_search_text(value: Any) -> str:
 #  KoanDatabase — ядро
 # ═══════════════════════════════════════════
 
+class AtomicWriteAborted(RuntimeError):
+    """A nested operation aborted an atomic write, even if its caller caught it."""
+
+
+class _CoordinatedConnection(sqlite3.Connection):
+    """Keep existing CRUD commits inside an explicitly owned atomic unit."""
+
+    atomic_depth = 0
+    rollback_only = False
+
+    def commit(self):
+        if not self.atomic_depth:
+            return super().commit()
+
+    def rollback(self):
+        if self.atomic_depth:
+            self.rollback_only = True
+        else:
+            return super().rollback()
+
+    def executescript(self, sql_script):
+        if self.atomic_depth:
+            self.rollback_only = True
+            raise AtomicWriteAborted("executescript inside atomic_write")
+        return super().executescript(sql_script)
+
+
 class KoanDatabase(VecMixin, TagsMixin, HashMixin):
     """Единая SQLite база данных Koan.
 
@@ -114,8 +146,12 @@ class KoanDatabase(VecMixin, TagsMixin, HashMixin):
     - Атомарные транзакции, WAL mode, thread-safe
     """
 
-    def __init__(self, db_path: str):
-        self._db_path = db_path
+    def __init__(self, db_path: str, *, initialize: bool = True):
+        self._owner_admission = (None if db_path == ":memory:" else
+                                 _acquire_for_database(db_path, must_exist=not initialize))
+        self._db_path = (db_path if self._owner_admission is None else
+                         self._owner_admission.db_path)
+        self._initialize = initialize
         self._local = threading.local()
         self._lock = threading.Lock()
         self._vec_available = False
@@ -123,21 +159,25 @@ class KoanDatabase(VecMixin, TagsMixin, HashMixin):
 
         # Инициализация на основном потоке
         conn = self._get_conn()
-        self._init_schema(conn)
-        log.ok("sqlite", f"БД: {db_path} (vec={'да' if self._vec_available else 'нет'})")
+        if initialize:
+            self._init_schema(conn)
+            log.ok("sqlite", f"БД: {db_path} (vec={'да' if self._vec_available else 'нет'})")
 
     def _get_conn(self) -> sqlite3.Connection:
         """Получить thread-local connection."""
         conn = getattr(self._local, "conn", None)
+        if self._owner_admission is not None:
+            _assert_admission_owned(self._owner_admission, recheck=conn is None)
         if conn is None:
-            conn = sqlite3.connect(self._db_path, timeout=30)
+            conn = sqlite3.connect(self._db_path, uri=False, timeout=30, factory=_CoordinatedConnection)
             conn.row_factory = sqlite3.Row
-            conn.execute("PRAGMA journal_mode=WAL")
-            conn.execute("PRAGMA synchronous=NORMAL")
+            if self._initialize:
+                conn.execute("PRAGMA journal_mode=WAL")
+                conn.execute("PRAGMA synchronous=NORMAL")
             conn.execute("PRAGMA foreign_keys=ON")
             conn.execute("PRAGMA busy_timeout=5000")
             # Пробуем sqlite-vec
-            if _try_load_vec(conn):
+            if self._initialize and _try_load_vec(conn):
                 self._vec_available = True
             self._local.conn = conn
         return conn
@@ -229,6 +269,19 @@ class KoanDatabase(VecMixin, TagsMixin, HashMixin):
             );
             CREATE INDEX IF NOT EXISTS idx_tags_tag ON entity_tags(tag);
             CREATE INDEX IF NOT EXISTS idx_tags_type_tag ON entity_tags(type_id, tag);
+
+            -- Тип с записями не удаляется (T-2590). Внешний ключ этого не
+            -- держит: PRAGMA foreign_keys включается на каждом соединении, и
+            -- любое чужое соединение (скрипт, консоль sqlite3) по умолчанию
+            -- удаляет тип молча, оставляя записи сиротами, а код, который
+            -- сторожится has_type(), — выключенным. Триггер срабатывает на
+            -- любом соединении. remove_type() сначала удаляет записи.
+            CREATE TRIGGER IF NOT EXISTS entity_types_keep_nonempty
+            BEFORE DELETE ON entity_types
+            WHEN EXISTS (SELECT 1 FROM entity_entries WHERE type_id = old.type_id)
+            BEGIN
+                SELECT RAISE(ABORT, 'entity type has entries: delete the entries first');
+            END;
 
             -- Каскадное удаление тегов при удалении записи
             CREATE TRIGGER IF NOT EXISTS entity_tags_ad AFTER DELETE ON entity_entries BEGIN
@@ -431,10 +484,102 @@ class KoanDatabase(VecMixin, TagsMixin, HashMixin):
 
     # ═══ Низкоуровневые операции ═══
 
+    @contextmanager
+    def durable_snapshot(self):
+        """Sync all preceding WAL commits, then hold that exact database state.
+
+        FULL on a later reader alone does not sync earlier NORMAL commits. A
+        completed FULL checkpoint does. The data_version comparison closes the
+        gap between checkpoint and writer lock: any intervening commit refuses
+        the handoff. Busy, partial checkpoints and unsupported journal modes
+        fail closed. This context must not be nested in another transaction.
+        """
+        conn = self._get_conn()
+        if conn.in_transaction or conn.atomic_depth:
+            raise AtomicWriteAborted("durability barrier requires an unowned connection")
+        previous_sync = conn.execute("PRAGMA main.synchronous").fetchone()[0]
+        try:
+            conn.execute("PRAGMA main.synchronous=FULL")
+            if (conn.execute("PRAGMA main.synchronous").fetchone()[0] < 2
+                    or conn.execute("PRAGMA main.journal_mode").fetchone()[0].lower() != "wal"):
+                raise AtomicWriteAborted("durability barrier unavailable")
+            version = conn.execute("PRAGMA main.data_version").fetchone()[0]
+            checkpoint = conn.execute("PRAGMA main.wal_checkpoint(FULL)").fetchone()
+            if (not checkpoint or checkpoint[0] != 0 or checkpoint[1] < 0
+                    or checkpoint[1] != checkpoint[2]):
+                raise AtomicWriteAborted("durability checkpoint incomplete")
+            with self.atomic_write():
+                if conn.execute("PRAGMA main.data_version").fetchone()[0] != version:
+                    raise AtomicWriteAborted("canonical state changed after durability barrier")
+                yield self
+        finally:
+            conn.execute(f"PRAGMA main.synchronous={int(previous_sync)}")
+
+    @contextmanager
+    def atomic_write(self):
+        """One thread-local BEGIN IMMEDIATE; nested failures poison the whole unit.
+
+        Existing CRUD/tag helpers may call connection.commit: publication belongs
+        to this context until it exits. Schema/bootstrap must finish beforehand.
+        """
+        conn = self._get_conn()
+        outer = conn.atomic_depth == 0
+        if outer:
+            if conn.in_transaction:
+                raise AtomicWriteAborted("unowned transaction before atomic_write")
+            conn.execute("BEGIN IMMEDIATE")
+            conn.rollback_only = False
+        conn.atomic_depth += 1
+        failed = False
+        try:
+            yield self
+        except BaseException:
+            failed = True
+            conn.rollback_only = True
+            raise
+        finally:
+            conn.atomic_depth -= 1
+            if outer:
+                aborted = conn.rollback_only
+                conn.rollback_only = False
+                if aborted:
+                    sqlite3.Connection.rollback(conn)
+                    if not failed:
+                        raise AtomicWriteAborted("atomic write marked rollback-only")
+                else:
+                    try:
+                        sqlite3.Connection.commit(conn)
+                    except BaseException:
+                        sqlite3.Connection.rollback(conn)
+                        raise
+
     def execute(self, sql: str, params: tuple = ()) -> sqlite3.Cursor:
         """Выполнить SQL запрос."""
         conn = self._get_conn()
         return conn.execute(sql, params)
+
+    def ensure_signal_import_schema(self) -> str:
+        """Add the canonical bridge ledger; does not import any observation."""
+        with self.atomic_write():
+            self.execute("CREATE TABLE IF NOT EXISTS signal_import_meta "
+                         "(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            self.execute("INSERT OR IGNORE INTO signal_import_meta VALUES ('db_uuid', ?)",
+                         (str(uuid.uuid4()),))
+            self.execute("""CREATE TABLE IF NOT EXISTS signal_import_receipts (
+                origin_key TEXT PRIMARY KEY, source_uuid TEXT NOT NULL,
+                segment_id TEXT NOT NULL, episode_id INTEGER NOT NULL,
+                proof_sha256 TEXT NOT NULL, target_db_uuid TEXT NOT NULL,
+                receipt_json TEXT NOT NULL)""")
+            self.execute("""CREATE TABLE IF NOT EXISTS signal_import_evidence (
+                origin_key TEXT PRIMARY KEY REFERENCES signal_import_receipts(origin_key),
+                before_entry_id INTEGER NOT NULL REFERENCES entity_entries(id) ON DELETE CASCADE,
+                after_entry_id INTEGER NOT NULL REFERENCES entity_entries(id) ON DELETE CASCADE,
+                before_resource_entry_id INTEGER NOT NULL REFERENCES entity_entries(id) ON DELETE CASCADE,
+                after_resource_entry_id INTEGER NOT NULL REFERENCES entity_entries(id) ON DELETE CASCADE,
+                transition_entry_id INTEGER REFERENCES entity_entries(id) ON DELETE CASCADE,
+                proof_sha256 TEXT NOT NULL, payload BLOB NOT NULL)""")
+            row = self.execute("SELECT value FROM signal_import_meta WHERE key='db_uuid'").fetchone()
+        return str(row[0])
 
     def executemany(self, sql: str, params_list: list) -> sqlite3.Cursor:
         """Выполнить SQL для списка параметров."""
@@ -990,7 +1135,9 @@ class KoanDatabase(VecMixin, TagsMixin, HashMixin):
                 result["created_at"] = d["created_at"]
             data = d.get("data", {})
             if isinstance(data, dict):
-                for k in ("category", "status", "quality", "review_type", "result", "priority"):
+                # delete_request — просьба Koan удалить запись с файлами (ARCH-3437 С11)
+                for k in ("category", "status", "quality", "review_type", "result", "priority",
+                          "delete_request"):
                     if k in data:
                         result[k] = data[k]
             return result
@@ -1352,6 +1499,8 @@ class KoanDatabase(VecMixin, TagsMixin, HashMixin):
                         created_at=tdef.get("created_at", ""),
                         updated_at=tdef.get("updated_at", ""),
                     )
+            except CoreStoreUnavailable:
+                raise
             except Exception as e:
                 log.warn("sqlite", f"Ошибка миграции реестра: {e}")
 
@@ -1367,6 +1516,8 @@ class KoanDatabase(VecMixin, TagsMixin, HashMixin):
                 for entry in entries:
                     self._migrate_entry(type_id, entry)
                     migrated_entries += 1
+            except CoreStoreUnavailable:
+                raise
             except Exception as e:
                 log.warn("sqlite", f"Ошибка миграции {json_file.name}: {e}")
 
@@ -1400,6 +1551,8 @@ class KoanDatabase(VecMixin, TagsMixin, HashMixin):
                             migrated_vectors += 1
                 except ImportError:
                     log.warn("sqlite", "numpy недоступен — вектора не мигрированы")
+                except CoreStoreUnavailable:
+                    raise
                 except Exception as e:
                     log.warn("sqlite", f"Ошибка миграции векторов: {e}")
 

@@ -28,6 +28,10 @@ from typing import Dict, Any, List, Optional, Callable, Tuple
 
 from logger import log
 from sqlite_store import KoanDatabase
+from core_store_owner import (
+    CoreStoreUnavailable, _acquire_for_database, _assert_admission_owned,
+    _acquire_auxiliary_directory, _assert_auxiliary_owned, _safe_leaf,
+)
 from entity_registry import build_default_registry, EntityRegistry
 
 
@@ -103,24 +107,30 @@ class EntityManager:
 
     def __init__(self, store_dir: str, db: KoanDatabase = None):
         self.store_dir = Path(store_dir)
-        self.store_dir.mkdir(parents=True, exist_ok=True)
-
-        # SQLite backend
-        if db is not None:
-            self._db = db
+        if db is None:
+            admission = _acquire_for_database(str(self.store_dir / "koan.db"))
+            self._db = KoanDatabase(admission.db_path)
         else:
-            db_path = str(self.store_dir / "koan.db")
-            self._db = KoanDatabase(db_path)
+            if not isinstance(db, KoanDatabase):
+                raise CoreStoreUnavailable()
+            _assert_admission_owned(db._owner_admission)
+            self._db = db
+        self._owner_binding = _acquire_auxiliary_directory(
+            self._db._owner_admission, store_dir)
+        self._owned_store_dir = Path(self._owner_binding.directory)
+        self._owned_store_dir.mkdir(parents=True, exist_ok=True)
 
         self._hooks: Dict[str, Dict[str, Callable]] = {}  # type_id → {on_add, on_update, on_delete}
         self._on_transition_callbacks: list = []  # post-transition observers
         self._koan_bridge = None  # KoanBridge для хуков (инжектится извне)
+        # Файлы сущностей (ARCH-3437 С11): ставит project_entities.start_for; None — у типов файлов нет.
+        self.files = None
 
         # Architecture registry (Stage B) — декларативные определения всех типов
         self._registry: EntityRegistry = build_default_registry()
 
         # Миграция JSON → SQLite (один раз при первом запуске)
-        self._db.migrate_from_json(str(self.store_dir))
+        self._db.migrate_from_json(str(self._owned_store_dir))
 
         # Инициализация встроенных типов
         self._ensure_builtin_types()
@@ -130,9 +140,6 @@ class EntityManager:
 
         # Миграция legacy JSON файлов в реестр
         self._migrate_legacy_files()
-
-        # RG-7: one-shot cleanup of persisted legacy device_knowledge compat fields.
-        self._migrate_device_knowledge_projection_cleanup()
 
         # Миграция тегов из data.tags/data.category в таблицу entity_tags
         self._db.migrate_tags_from_data()
@@ -253,7 +260,8 @@ class EntityManager:
 
     def _migrate_legacy_files(self):
         """Миграция старых .json файлов (до реестра) — типы, которых нет в БД."""
-        for filepath in self.store_dir.glob("*.json"):
+        _assert_auxiliary_owned(self._owner_binding)
+        for filepath in self._owned_store_dir.glob("*.json"):
             if filepath.name.startswith("_"):
                 continue
             type_id = filepath.stem
@@ -294,60 +302,11 @@ class EntityManager:
             )
             self._db.commit()
             return True
+        except CoreStoreUnavailable:
+            raise
         except Exception as exc:
-            log.warn("entities", f"device_knowledge cleanup update failed for #{entry_id}: {exc}")
+            log.warn("entities", f"entry data replace failed for {type_id}#{entry_id}: {exc}")
             return False
-
-    def _migrate_device_knowledge_projection_cleanup(self):
-        """One-shot cleanup for old device_knowledge entries persisted before RG-7 projection-only mode."""
-        meta_key = "device_knowledge_projection_cleanup_v1"
-        try:
-            row = self._db.execute(
-                "SELECT value FROM db_meta WHERE key=?",
-                (meta_key,),
-            ).fetchone()
-        except Exception:
-            row = None
-        already_marked = bool(row and row[0])
-
-        migrated = 0
-        try:
-            from device_knowledge_projection import cleanup_legacy_device_knowledge_data
-        except Exception as exc:
-            log.warn("entities", f"RG-7 device_knowledge cleanup skipped: {exc}")
-            return
-
-        if self.has_type("device_knowledge"):
-            result = self.list_entries("device_knowledge", fields=["*"], limit=100000)
-            for item in result.get("items", []):
-                if not isinstance(item, dict):
-                    continue
-                entry_id = item.get("id") or item.get("entry_id")
-                if entry_id is None:
-                    continue
-                cleaned, changed = cleanup_legacy_device_knowledge_data(
-                    self,
-                    title=str(item.get("title") or ""),
-                    data=item.get("data") or {},
-                )
-                if not changed:
-                    continue
-                if self._replace_entry_data("device_knowledge", int(entry_id), cleaned):
-                    migrated += 1
-
-        try:
-            self._db.execute(
-                "INSERT OR REPLACE INTO db_meta(key, value) VALUES (?, ?)",
-                (meta_key, str(int(time.time()))),
-            )
-            self._db.commit()
-        except Exception as exc:
-            log.warn("entities", f"RG-7 device_knowledge cleanup flag write failed: {exc}")
-            return
-        if migrated:
-            log.ok("entities", f"Migration: device_knowledge → projection-only ({migrated} entries)")
-        elif not already_marked:
-            log.ok("entities", "Migration: device_knowledge → projection-only (already clean)")
 
     # ══════════════════════════════════════════════════════════════
     #  Управление типами
@@ -435,6 +394,8 @@ class EntityManager:
             return None
         try:
             return fn(*args, koan=self._koan_bridge, **kwargs)
+        except CoreStoreUnavailable:
+            raise
         except Exception as e:
             log.error("entities", f"Hook error {hook_name} for '{type_id}': {e}")
             return None
@@ -505,20 +466,45 @@ class EntityManager:
         log.ok("entities", f"Updated type: {type_id}")
         return {"success": True, "type": type_id}
 
-    def remove_type(self, type_id: str) -> Dict[str, Any]:
-        """Удалить динамический тип сущности и все его данные."""
+    def remove_type(self, type_id: str, *, drop_entries: bool = False) -> Dict[str, Any]:
+        """Удалить динамический тип сущности.
+
+        Отказ (T-2590):
+        - тип объявлен в ``EntityRegistry`` — его читает код, и молча удалённый
+          тип молча выключает поведение (так пропал ``service_config`` вместе с
+          признаками рантайма); реестровый тип к тому же восстанавливается при
+          следующем старте, то есть удаление лишь рвёт работу до перезапуска;
+        - у типа есть записи, а ``drop_entries`` не выставлен явно — удалить
+          тип вместе с данными можно только осознанно.
+        """
         existing = self._db.get_type(type_id)
         if not existing:
             return {"success": False, "error": f"Type '{type_id}' not found"}
         if existing.get("builtin"):
             return {"success": False, "error": f"Type '{type_id}' is builtin — cannot delete"}
+        if type_id in self._registry:
+            return {"success": False,
+                    "error": f"Type '{type_id}' is declared in EntityRegistry — code depends on it, cannot delete"}
+        entries = self._db.count_entries(type_id)
+        if entries and self._owns_files(type_id):
+            return {"success": False, "entries": entries,
+                    "error": (f"Type '{type_id}' keeps files of its entries — delete the entries "
+                              f"in the Koan window first")}
+        if entries and not drop_entries:
+            return {"success": False,
+                    "error": (f"Type '{type_id}' has {entries} entries — delete them first "
+                              f"or pass drop_entries=True to delete the type with its data"),
+                    "entries": entries}
 
+        _safe_leaf(type_id + ".json")
         tools = self.tool_names_for_type(type_id)
+        _assert_auxiliary_owned(self._owner_binding)
         self._db.remove_type(type_id)
 
         # Удалить JSON файл данных (если ещё есть — legacy)
-        data_file = self.store_dir / f"{type_id}.json"
+        data_file = self._owned_store_dir / f"{type_id}.json"
         if data_file.exists():
+            _assert_auxiliary_owned(self._owner_binding)
             try:
                 data_file.unlink()
             except OSError:
@@ -578,6 +564,8 @@ class EntityManager:
                     self._db.delete_person_search(person_id)
                 else:
                     self._db.reindex_person_search(person_id)
+            except CoreStoreUnavailable:
+                raise
             except Exception:
                 continue
 
@@ -760,8 +748,17 @@ class EntityManager:
             return {"success": True, "type": type_id, "entry": updated}
         return {"success": False, "error": f"Error updating entry #{entry_id}"}
 
-    def remove_entry(self, type_id: str, entry_id: int) -> Dict[str, Any]:
-        """Удалить запись из типа."""
+    def _owns_files(self, type_id: str) -> bool:
+        return self.files is not None and self.files.owns(type_id)
+
+    def remove_entry(self, type_id: str, entry_id: int, *,
+                     confirmed_by_human: bool = False) -> Dict[str, Any]:
+        """Удалить запись из типа.
+
+        У типа с файлами (ARCH-3437 С11) запись уходит вместе со своими файлами и только по
+        кнопке человека в окне (CONFIRMED_BY_HUMAN, ответ «Q-170 в»); без неё — отказ
+        `human_confirmation_required`, ничего не удалено.
+        """
         if not self.is_dynamic(type_id):
             return {"success": False, "error": f"Type '{type_id}' is not dynamic"}
 
@@ -770,18 +767,51 @@ class EntityManager:
         if not existing:
             return {"success": False, "error": f"Entry #{entry_id} not found in '{type_id}'"}
 
+        owns_files = self._owns_files(type_id)
+        if owns_files and not confirmed_by_human:
+            return {"success": False, "error": "human_confirmation_required",
+                    "hint": "only the human deletes an entry with files, in the Koan window"}
+
         # Хук on_delete: менеджер может запретить удаление
         if self.has_hooks(type_id):
             allowed = self._call_hook(type_id, "on_delete", entry_id, type_id)
             if allowed is False:
                 return {"success": False, "error": f"Manager '{type_id}' denied deletion (on_delete → False)"}
 
+        removed_files: List[str] = []
+        if owns_files:
+            from entity_files import FilesRefused
+            try:
+                removed_files = self.files.release(type_id, int(entry_id))
+            except FilesRefused as refused:
+                return {"success": False, "error": refused.reason, "detail": str(refused)}
+
         deleted = self._db.remove_entry(type_id, int(entry_id))
         if deleted:
             self._sync_person_search_projection(type_id, existing, deleted=True)
-            log.ok("entities", f"-{type_id} #{entry_id}")
-            return {"success": True, "deleted": entry_id, "type": type_id}
+            log.ok("entities", f"-{type_id} #{entry_id}"
+                   + (f" с файлами: {', '.join(removed_files)}" if removed_files else ""))
+            answer = {"success": True, "deleted": entry_id, "type": type_id}
+            if owns_files:
+                answer["files_removed"] = removed_files
+            return answer
         return {"success": False, "error": f"Entry #{entry_id} not found in '{type_id}'"}
+
+    def request_delete(self, type_id: str, entry_id: int, reason: str = "") -> Dict[str, Any]:
+        """Просьба Koan удалить запись с файлами: пометка в сведениях, ждёт кнопки человека."""
+        from entity_files import EntityFiles
+        result = self.update_entry(type_id, int(entry_id),
+                                   data={"delete_request": EntityFiles.request(reason)})
+        if not result.get("success"):
+            return result
+        log.ok("entities", f"?{type_id} #{entry_id}: Koan просит удалить, ждёт человека")
+        return {"success": True, "type": type_id, "requested": int(entry_id), "deleted": False,
+                "message": ("Deletion requested: the entry and its files go only when the human "
+                            "presses Delete in the Koan window. Tell the human.")}
+
+    def keep_entry(self, type_id: str, entry_id: int) -> Dict[str, Any]:
+        """Человек оставил запись: снять просьбу Koan об удалении."""
+        return self.update_entry(type_id, int(entry_id), data={"delete_request": None})
 
     def search_entries(self, type_id: str, query: str, *,
                        limit: int = 0, offset: int = 0,
@@ -835,6 +865,8 @@ class EntityManager:
                 row = self._db.get_entry(type_id, int(entry_id))
                 if row:
                     old_status = row.get("status", "done")
+            except CoreStoreUnavailable:
+                raise
             except Exception:
                 pass
 
@@ -848,6 +880,8 @@ class EntityManager:
                     for cb in self._on_transition_callbacks:
                         try:
                             cb(type_id, int(entry_id), old_status, new_status, result)
+                        except CoreStoreUnavailable:
+                            raise
                         except Exception:
                             pass
 
@@ -1149,6 +1183,9 @@ class EntityManager:
                 if cid is None:
                     return {"success": False,
                             "error": f"Invalid id: {eid!r} (expected integer)"}
+                if self._owns_files(tid):
+                    # С11, «Q-170 в»: Koan только просит, удаляет человек кнопкой в окне.
+                    return self.request_delete(tid, cid, kwargs.get("reason", ""))
                 return self.remove_entry(tid, cid)
             return tool_delete
 
@@ -1242,7 +1279,8 @@ class EntityManager:
 
         Критерии мусора (тип удаляется если ЛЮБОЙ из них TRUE):
         1. Пустой тип (0 записей) старше AUDIT_EMPTY_AGE_HOURS часов
-        2. Описание содержит маркер автосоздания (AUDIT_GARBAGE_PATTERNS)
+        2. Описание содержит маркер автосоздания (AUDIT_GARBAGE_PATTERNS) — только у пустого типа
+        Реестровые типы (EntityRegistry) не проверяются: их читает код.
         3. Тип-сирота (нет данных)
 
         Args:
@@ -1266,6 +1304,10 @@ class EntityManager:
         try:
             for t in self._registry.audit_protected_types():
                 protected_set.add(t.type_id)
+            # Реестровый тип remove_type не удаляет (T-2590), а старт его
+            # восстанавливает — аудиту он не мусор ни при каком описании.
+            for t in self._registry.all_types():
+                protected_set.add(t.type_id)
         except Exception as exc:
             log.warn("audit", f"Registry недоступен, fallback на статический AUDIT_PROTECTED: {exc}")
 
@@ -1280,17 +1322,21 @@ class EntityManager:
 
             reason = None
 
-            # Проверка 1: паттерн автосоздания в описании
+            entries_count = self._db.count_entries(tid)
+
+            # Проверка 1: паттерн автосоздания в описании. Только у пустого
+            # типа: тип с записями — не мусор, каким бы ни было его описание
+            # (удалить его значило бы молча удалить данные, T-2590).
             desc_lower = (tdef.get("description", "") or "").lower()
             title_lower = (tdef.get("title", "") or "").lower()
-            for pattern in self.AUDIT_GARBAGE_PATTERNS:
-                if pattern in desc_lower or pattern in title_lower:
-                    reason = f"auto-created: '{pattern}'"
-                    break
+            if entries_count == 0:
+                for pattern in self.AUDIT_GARBAGE_PATTERNS:
+                    if pattern in desc_lower or pattern in title_lower:
+                        reason = f"auto-created: '{pattern}'"
+                        break
 
             # Проверка 2: пустой тип старше N часов
             if not reason:
-                entries_count = self._db.count_entries(tid)
                 if entries_count == 0:
                     created_str = tdef.get("created_at", "")
                     try:
@@ -1318,13 +1364,15 @@ class EntityManager:
 
         # Проверка 3: сиротские .json файлы
         orphan_files = []
-        for filepath in self.store_dir.glob("*.json"):
+        for filepath in self._owned_store_dir.glob("*.json"):
             if filepath.name.startswith("_"):
                 continue
             ftype = filepath.stem
             if not self._db.get_type(ftype):
                 orphan_files.append(filepath.name)
                 if not dry_run:
+                    _safe_leaf(filepath.name)
+                    _assert_auxiliary_owned(self._owner_binding)
                     try:
                         filepath.unlink()
                         log.ok("audit", f"Deleted orphan file: {filepath.name}")

@@ -142,6 +142,19 @@ class MechanicalScheduler:
         now = time.monotonic()
         return [j for j in self._jobs.values() if j.is_due(now)]
 
+    def seconds_until_next_due(self, now: Optional[float] = None) -> Optional[float]:
+        """Сколько секунд до ближайшей задачи по интервалу; None — задач нет.
+
+        Условие (`condition`) здесь НЕ проверяется: оно может стоить дорого и иметь
+        побочные действия, а вызывающему нужна не гарантия запуска, а срок, дольше
+        которого спать нельзя. Задача с неверным условием просто разбудит цикл и не
+        выполнится — это дешевле, чем проспать её на порядок (T-2562).
+        """
+        now = time.monotonic() if now is None else float(now)
+        waits = [max(0.0, j.interval - (now - j.last_run))
+                 for j in self._jobs.values() if j.enabled]
+        return min(waits) if waits else None
+
     def tick(self, on_error: Optional[Callable[[MechanicalJob, Exception], None]] = None) -> int:
         """Выполнить все due-задачи. Возвращает количество запущенных."""
         ran = 0
